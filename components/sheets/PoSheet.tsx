@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { Icon } from '@/components/Icon';
 import { poValue } from '@/lib/export';
-import { fmt, fmtDate, money, num, plural, qu } from '@/lib/format';
+import { fmt, fmtDate, money, num, plural, qu, today } from '@/lib/format';
 import { useCurrentUser, useShowCost } from '@/lib/hooks';
 import { isAdminRole } from '@/lib/roles';
 import { useModel } from '@/lib/model';
@@ -113,7 +113,7 @@ export function PoSheet({ id }: { id: string }) {
           </div>
           <div className="sheet-list list">
             {po.lines.map((l) => (
-              <RequestItem key={l.ing} code={po.id} line={l} i={m.byId[l.ing]} canReceive={canReceive} />
+              <RequestItem key={l.ing} code={po.id} placed={po.date} line={l} i={m.byId[l.ing]} canReceive={canReceive} />
             ))}
           </div>
           {SHOW_COST && (
@@ -140,13 +140,15 @@ export function PoSheet({ id }: { id: string }) {
 }
 
 /** One item: what was requested, and either what was received or a form to receive it. */
-function RequestItem({ code, line: l, i, canReceive }: { code: string; line: PoLine; i: Ingredient | undefined; canReceive: boolean }) {
+function RequestItem({ code, placed, line: l, i, canReceive }: { code: string; placed: string; line: PoLine; i: Ingredient | undefined; canReceive: boolean }) {
   const SHOW_COST = useShowCost();
   const { openMat } = useOpeners();
   const receivePOLine = useStore((s) => s.receivePOLine);
   const [open, setOpen] = useState(false);
   const [qty, setQty] = useState(String(l.qty));
   const [note, setNote] = useState('');
+  // The day it arrived: today unless the person picks an earlier day.
+  const [date, setDate] = useState(today());
   const [busy, setBusy] = useState(false);
   const unit = i?.unit ?? '';
   const short = l.received ? l.received.qty < l.qty - 1e-9 : false;
@@ -154,9 +156,10 @@ function RequestItem({ code, line: l, i, canReceive }: { code: string; line: PoL
 
   async function receive() {
     const n = num(qty);
-    if (qty.trim() === '' || n < 0 || busy) return;
+    if (qty.trim() === '' || n < 0 || !date || busy) return;
     setBusy(true);
-    const res = await receivePOLine(code, l.ing, n, note);
+    // Today is left for the server to stamp with the plant's own calendar date.
+    const res = await receivePOLine(code, l.ing, n, note, date === today() ? undefined : date);
     setBusy(false);
     if (!res) return;
     setOpen(false);
@@ -193,9 +196,9 @@ function RequestItem({ code, line: l, i, canReceive }: { code: string; line: PoL
           <span className={short ? 'warn-text' : over ? undefined : 'ok-text'} style={{ fontWeight: 600 }}>
             <Icon name="check" size={12} stroke={2.6} /> {receivedText(l, unit)}
           </span>
-          <span className="subtle">
-            {fmtDate(l.received.date)}
-            {l.received.by ? ` · ${l.received.by}` : ''}
+          <span className="req-date tnum">
+            <Icon name="calendar" size={12} /> Received {l.received.date ? `on ${fmtDate(l.received.date)}` : '(date not recorded)'}
+            {l.received.by ? ` by ${l.received.by}` : ''}
           </span>
           {l.received.note && <span className="req-note">“{l.received.note}”</span>}
         </div>
@@ -213,17 +216,21 @@ function RequestItem({ code, line: l, i, canReceive }: { code: string; line: PoL
                 </span>
               </label>
               <label className="col" style={{ gap: 4 }}>
-                <span className="field-label sm">Note (optional)</span>
-                <input className="input" style={{ height: 44 }} placeholder="e.g. 2 bags damaged" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} />
+                <span className="field-label sm">Date received</span>
+                <input className="input" style={{ height: 44 }} type="date" min={placed} max={today()} value={date} onChange={(e) => setDate(e.target.value)} aria-label={`${i?.name ?? 'Item'} date received`} />
               </label>
             </div>
+            <label className="col" style={{ gap: 4 }}>
+              <span className="field-label sm">Note (optional)</span>
+              <input className="input" style={{ height: 44 }} placeholder="e.g. 2 bags damaged" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} />
+            </label>
             {qty.trim() !== '' && Math.abs(num(qty) - l.qty) > 1e-9 && (
               <div className="subtle tnum" style={{ fontSize: 12 }}>
                 {num(qty) < l.qty ? `${qu(l.qty - num(qty), unit)} short of what was requested.` : `${qu(num(qty) - l.qty, unit)} more than requested.`} The item still closes: {qu(num(qty), unit)} goes into in-hand and the full {qu(l.qty, unit)} comes off pipeline.
               </div>
             )}
             <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" className="btn btn-primary" style={{ flex: 1 }} disabled={busy || qty.trim() === '' || num(qty) < 0} onClick={receive}>
+              <button type="button" className="btn btn-primary" style={{ flex: 1 }} disabled={busy || qty.trim() === '' || num(qty) < 0 || !date} onClick={receive}>
                 {busy ? 'Saving…' : `Receive ${qty.trim() === '' ? '' : qu(num(qty), unit)}`}
               </button>
               <button type="button" className="btn btn-outline" disabled={busy} onClick={() => setOpen(false)}>

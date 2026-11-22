@@ -70,6 +70,7 @@ export function seed(): Data {
     // Batches already made (Aug–Oct 2026), for the production reports. Material cost is filled in when loaded.
     batches: sampleBatches(),
     roles: BUILT_IN_ROLES,
+    houses: [],
     users: [
       { id: 'u1', name: 'Ana Reyes', username: 'areyes', email: 'areyes@plant1.co', roleId: 'Admin', role: 'Admin', isOwner: true },
       { id: 'u2', name: 'Marco Silva', username: 'msilva', email: 'msilva@plant1.co', roleId: 'Warehouse', role: 'Warehouse', isOwner: false },

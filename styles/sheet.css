@@ -354,3 +354,39 @@
 .ok-text {
   color: var(--ok);
 }
+
+/* Label / value rows in a confirm or info box (e.g. materials returned to stock). */
+.confirm-lines {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 13px;
+  text-align: left;
+}
+.confirm-lines li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+}
+.confirm-lines li + li {
+  border-top: 1px solid var(--line);
+}
+.confirm-lines strong {
+  flex: none;
+  color: var(--ok);
+}
+.confirm-actions.single {
+  grid-template-columns: 1fr;
+}
+.req-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-weight: 600;
+}

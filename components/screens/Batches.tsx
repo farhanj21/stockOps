@@ -1,17 +1,16 @@
 'use client';
 
 import { useState } from 'react';
-import { deleteBatch } from '@/app/actions';
 import { Icon } from '@/components/Icon';
-import { useCurrentUser, useShowCost } from '@/lib/hooks';
+import { deleteBatchWithNote } from '@/lib/batch-delete';
+import { useCurrentUser, useHouses, useShowCost } from '@/lib/hooks';
 import { isAdminRole } from '@/lib/roles';
 import { batchRows, downloadWorkbook, totalsRows } from '@/lib/export';
 import { fmt, fmtDate, money, plural, qu } from '@/lib/format';
 import { useModel } from '@/lib/model';
 import { batchMetrics, byMonth, byProduct, inPeriod, periodsWithData, totals, type ProductionTotals } from '@/lib/production';
-import { useStore } from '@/lib/store';
 import type { Batch } from '@/lib/types';
-import { confirmDialog, toast, useUI } from '@/lib/ui';
+import { toast, useUI } from '@/lib/ui';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const monthName = (ym: string) => `${MONTHS[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}`;
@@ -28,7 +27,7 @@ function NoBatches({ filtered }: { filtered?: boolean }) {
     <div className="empty">
       <div className="empty-t">{filtered ? 'No batches match' : 'No batches logged yet'}</div>
       <div className="empty-s">
-        {filtered ? 'Try another product or month.' : 'Each batch made gets a number, a production date and its kg, units and cases.'}
+        {filtered ? 'Try another product, month or production house.' : 'Each batch made gets a number, a production date and its kg, units and cases.'}
       </div>
       {!filtered && (
         <button type="button" className="btn btn-primary" style={{ marginTop: 14 }} onClick={() => openBatch()}>
@@ -46,24 +45,12 @@ export function BatchRecords() {
   const SHOW_COST = useShowCost();
   // Production can edit batch records; only an Admin deletes them.
   const canDelete = isAdminRole(useCurrentUser().roleId);
-  const send = useStore((s) => s.send);
-
-  // Same rule as the batch sheet: only the record goes; stock and plans stay as they are.
-  async function remove(b: Batch) {
-    const ok = await confirmDialog({
-      title: `Delete batch ${b.batchNo}?`,
-      body: "The batch record is removed from batches and reports. In-hand stock doesn't change. This can't be undone.",
-      confirmLabel: 'Delete batch',
-      danger: true,
-    });
-    if (!ok) return;
-    const res = await send(() => deleteBatch(b.id));
-    if (res) toast(`Batch ${res.batchNo} deleted.`);
-  }
+  const hs = useHouses();
+  const house = useUI((s) => s.houseFilter);
   const m = useModel();
   const [product, setProduct] = useState('');
   const [month, setMonth] = useState('');
-  const all = m.data.batches;
+  const all = m.data.batches.filter((b) => !house || b.houseId === house);
   const { months } = periodsWithData(all);
   const rows = all.filter((b) => (!product || b.productId === product) && (!month || b.date.startsWith(month)));
   const t = totals(rows);
@@ -105,7 +92,7 @@ export function BatchRecords() {
       </div>
 
       {!all.length ? (
-        <NoBatches />
+        <NoBatches filtered={!!house && m.data.batches.length > 0} />
       ) : !rows.length ? (
         <NoBatches filtered />
       ) : (
@@ -130,6 +117,7 @@ export function BatchRecords() {
                   <th>Batch no.</th>
                   <th>Date</th>
                   <th>Product</th>
+                  {hs.enabled && <th>House</th>}
                   <th className="num">Kg made</th>
                   <th className="num">Wastage</th>
                   <th className="num">Units</th>
@@ -150,6 +138,7 @@ export function BatchRecords() {
                       </th>
                       <td>{fmtDate(b.date)}</td>
                       <td>{m.prodById[b.productId]?.name ?? '—'}</td>
+                      {hs.enabled && <td className="muted">{hs.name(b.houseId) || '—'}</td>}
                       <td className="num">{qu(b.actualKg, 'kg')}</td>
                       <td className={`num${x.wastageKg > 0 ? ' warn-text' : ''}`}>
                         {b.plannedUnits ? `${fmt(x.wastageUnits)} units · ` : ''}
@@ -166,7 +155,7 @@ export function BatchRecords() {
                             <Icon name="edit" size={16} stroke={2} />
                           </button>
                           {canDelete && (
-                            <button type="button" className="icon-btn" aria-label={`Delete batch ${b.batchNo}`} title="Delete" style={{ color: 'var(--danger)' }} onClick={() => void remove(b)}>
+                            <button type="button" className="icon-btn" aria-label={`Delete batch ${b.batchNo}`} title="Delete" style={{ color: 'var(--danger)' }} onClick={() => void deleteBatchWithNote(b)}>
                               <Icon name="trash" size={16} stroke={2} />
                             </button>
                           )}
@@ -187,6 +176,7 @@ export function BatchRecords() {
 function BatchCard({ b }: { b: Batch }) {
   const SHOW_COST = useShowCost();
   const m = useModel();
+  const houseName = useHouses().name(b.houseId);
   const x = batchMetrics(b);
   return (
     <button type="button" className="card pad batch-card" onClick={() => openBatch(b.id)} aria-label={`Batch ${b.batchNo}, edit`}>
@@ -198,7 +188,10 @@ function BatchCard({ b }: { b: Batch }) {
           {fmtDate(b.date)}
         </span>
       </div>
-      <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>{m.prodById[b.productId]?.name ?? '—'}</div>
+      <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+        {m.prodById[b.productId]?.name ?? '—'}
+        {houseName && <span className="subtle" style={{ fontWeight: 400 }}> · {houseName}</span>}
+      </div>
       <div className="muted tnum" style={{ fontSize: 12, marginTop: 6 }}>
         {qu(b.actualKg, 'kg')} · {fmt(b.units)} units · {fmt(b.cases)} cases
       </div>
@@ -227,13 +220,14 @@ function BatchCard({ b }: { b: Batch }) {
 export function ProductionReports() {
   const SHOW_COST = useShowCost();
   const m = useModel();
-  const all = m.data.batches;
+  const house = useUI((s) => s.houseFilter);
+  const all = m.data.batches.filter((b) => !house || b.houseId === house);
   const { months, years } = periodsWithData(all);
   const [mode, setMode] = useState<'month' | 'year'>('month');
   const [pick, setPick] = useState<{ month?: string; year?: string }>({});
   const [productPick, setProductPick] = useState('');
 
-  if (!all.length) return <NoBatches />;
+  if (!all.length) return <NoBatches filtered={!!house && m.data.batches.length > 0} />;
 
   const period = mode === 'month' ? (pick.month && months.includes(pick.month) ? pick.month : months[0]) : pick.year && years.includes(pick.year) ? pick.year : years[0];
   const year = period.slice(0, 4);

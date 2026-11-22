@@ -4,7 +4,7 @@ import type { Db } from '@/db';
 import * as t from '@/db/schema';
 import { demoMode, sampleDataEnabled } from '@/db/seed';
 import type { Snapshot } from '@/lib/api';
-import { BUILT_IN_ROLES } from '@/lib/roles';
+import { applyOverrides, BUILT_IN_ROLES, overridesFrom } from '@/lib/roles';
 import type { Data, RecipeLine } from '@/lib/types';
 import { can, resolveRole, type Actor } from './actor';
 
@@ -16,7 +16,7 @@ export async function loadData(db: Db, organizationId: string, people: { all: bo
   const org = organizationId;
   const receiver = alias(t.users, 'receiver');
   const lineReceiver = alias(t.users, 'line_receiver');
-  const [ingredients, products, forecasts, pos, users, batches, customRoles, [poSeq], [lastStock], [orgRow]] = await Promise.all([
+  const [ingredients, products, forecasts, pos, users, batches, customRoles, [poSeq], [lastStock], [orgRow], houses, houseMembers] = await Promise.all([
     db.select().from(t.ingredients).where(eq(t.ingredients.organizationId, org)).orderBy(asc(t.ingredients.position), asc(t.ingredients.name)),
     db.select().from(t.products).where(eq(t.products.organizationId, org)).orderBy(asc(t.products.position), asc(t.products.name)),
     db
@@ -54,10 +54,17 @@ export async function loadData(db: Db, organizationId: string, people: { all: bo
       .select({ at: t.stockMovements.createdAt, by: t.users.name })
       .from(t.stockMovements)
       .leftJoin(t.users, eq(t.stockMovements.userId, t.users.id))
-      .where(and(eq(t.stockMovements.organizationId, org), inArray(t.stockMovements.reason, ['count', 'adjust', 'import', 'po_received'])))
+      .where(and(eq(t.stockMovements.organizationId, org), inArray(t.stockMovements.reason, ['count', 'adjust', 'import', 'po_received', 'batch_deleted'])))
       .orderBy(desc(t.stockMovements.createdAt))
       .limit(1),
     db.select({ lastRequestNo: t.organizations.lastRequestNo }).from(t.organizations).where(eq(t.organizations.id, org)),
+    db.select().from(t.productionHouses).where(eq(t.productionHouses.organizationId, org)).orderBy(asc(t.productionHouses.createdAt), asc(t.productionHouses.name)),
+    db
+      .select({ houseId: t.productionHouseMembers.houseId, userId: t.productionHouseMembers.userId })
+      .from(t.productionHouseMembers)
+      .innerJoin(t.productionHouses, eq(t.productionHouseMembers.houseId, t.productionHouses.id))
+      .innerJoin(t.users, eq(t.productionHouseMembers.userId, t.users.id))
+      .where(and(eq(t.productionHouses.organizationId, org), eq(t.users.active, true))),
   ]);
   const customById = new Map(customRoles.map((r) => [r.id, r]));
 
@@ -96,7 +103,7 @@ export async function loadData(db: Db, organizationId: string, people: { all: bo
     })),
     products: products.map((p) => ({ id: p.id, name: p.name, batchKg: p.batchKg, upb: p.unitsPerBatch, upc: p.unitsPerCase, unitG: p.unitWeightG ?? '' })),
     recipes,
-    forecasts: forecasts.map(({ f, by }) => ({ id: f.id, productId: f.productId, batches: f.batches, customUnits: f.customUnits ?? null, date: f.targetDate, by: by ?? '—' })),
+    forecasts: forecasts.map(({ f, by }) => ({ id: f.id, productId: f.productId, batches: f.batches, customUnits: f.customUnits ?? null, date: f.targetDate, by: by ?? '—', houseId: f.houseId })),
     // People see the PO code (PO-2041); it is unique within the organization, so it doubles as the id.
     pos: pos.map(({ po, by, receivedBy }) => ({
       id: po.code,
@@ -122,6 +129,7 @@ export async function loadData(db: Db, organizationId: string, people: { all: bo
       date: b.producedOn,
       productId: b.productId,
       forecastId: b.forecastId,
+      houseId: b.houseId,
       plannedKg: b.plannedKg,
       plannedUnits: b.plannedUnits ?? 0,
       upc: b.unitsPerCase ?? 0,
@@ -135,8 +143,9 @@ export async function loadData(db: Db, organizationId: string, people: { all: bo
     })),
     users: users.map((u) => {
       const r = resolveRole(u.role, (u.customRoleId && customById.get(u.customRoleId)) || null);
-      return { id: u.id, name: u.name, username: u.username, email: u.email ?? '', roleId: r.roleId, role: r.role, isOwner: u.isOwner };
+      return { id: u.id, name: u.name, username: u.username, email: u.email ?? '', roleId: r.roleId, role: r.role, isOwner: u.isOwner, permOverrides: overridesFrom(r.perms, applyOverrides(r.perms, u.permOverrides)) };
     }),
+    houses: houses.map((h) => ({ id: h.id, name: h.name, memberIds: houseMembers.filter((x) => x.houseId === h.id).map((x) => x.userId) })),
     roles: [
       ...BUILT_IN_ROLES,
       ...customRoles.map((r) => ({ id: r.id, name: r.name, builtIn: false, perms: resolveRole('Production', r).perms })),

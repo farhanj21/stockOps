@@ -46,6 +46,20 @@ export const PERMS: Record<Role, Perms> = {
   Production: { stock: false, receive: false, request: false, plan: true, setup: false, team: false, costs: false, calc: true },
 };
 
+/** A role's permissions with one person's individual changes on top. Unknown keys and non-booleans are ignored. */
+export function applyOverrides(base: Perms, overrides?: Partial<Perms> | null): Perms {
+  const out = { ...base };
+  if (overrides) for (const k of PERM_KEYS) if (typeof overrides[k] === 'boolean') out[k] = overrides[k];
+  return out;
+}
+
+/** Only the permissions that differ from the role: what gets stored for one person. */
+export function overridesFrom(base: Perms, wanted: Perms): Partial<Perms> {
+  const out: Partial<Perms> = {};
+  for (const k of PERM_KEYS) if (wanted[k] !== base[k]) out[k] = wanted[k];
+  return out;
+}
+
 /** Recipes and product specs (batch size, unit weight, units per batch/case) are Admin-only, even for custom roles with Setup. */
 export const isAdminRole = (roleId: string) => roleId === 'Admin';
 

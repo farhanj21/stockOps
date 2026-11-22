@@ -284,6 +284,34 @@ export async function setMemberRole(userId: string, roleId: string) {
   return act((db, actor) => svc.setMemberRole(db, actor, Id.parse(userId), RoleId.parse(roleId)));
 }
 
+/** Give or take away permissions for one person, on top of their role. `perms` is the full set they end up with. */
+export async function setMemberPerms(userId: string, perms: Perms) {
+  return act((db, actor) => svc.setMemberPerms(db, actor, Id.parse(userId), PermsZ.parse(perms)));
+}
+
+// ── Production houses ───────────────────────────────────────────────────────
+
+const HouseForm = z.object({
+  name: z.string().trim().min(1, 'Give the production house a name.').max(60, 'Keep the name under 60 characters.'),
+  memberIds: z.array(Id).max(1000),
+});
+
+export async function createHouse(form: { name: string; memberIds: string[] }) {
+  const parsed = HouseForm.safeParse(form);
+  if (!parsed.success) return fieldFail(parsed.error);
+  return act((db, actor) => svc.createHouse(db, actor, parsed.data));
+}
+
+export async function updateHouse(id: string, form: { name: string; memberIds: string[] }) {
+  const parsed = HouseForm.safeParse(form);
+  if (!parsed.success) return fieldFail(parsed.error);
+  return act((db, actor) => svc.updateHouse(db, actor, Id.parse(id), parsed.data));
+}
+
+export async function deleteHouse(id: string) {
+  return act((db, actor) => svc.deleteHouse(db, actor, Id.parse(id)));
+}
+
 // ── Roles ───────────────────────────────────────────────────────────────────
 
 export async function createRole(form: { name: string; perms: Perms }) {
@@ -323,12 +351,12 @@ export async function removeMember(userId: string) {
 /** Custom batch size in units (null = a regular recipe batch). */
 const CustomUnits = z.number().int('Whole units only.').min(1, 'Enter how many units to make.').max(1e8).nullable().optional();
 
-export async function addForecast(input: { productId: string; batches: number; date: string; customUnits?: number | null }) {
+export async function addForecast(input: { productId: string; batches: number; date: string; customUnits?: number | null; houseId?: string | null }) {
   return act((db, actor) =>
     svc.addForecast(
       db,
       actor,
-      z.object({ productId: Id, batches: z.number().int().min(1, 'Set at least one batch.').max(100000), date: IsoDate, customUnits: CustomUnits }).parse(input),
+      z.object({ productId: Id, batches: z.number().int().min(1, 'Set at least one batch.').max(100000), date: IsoDate, customUnits: CustomUnits, houseId: Id.nullable().optional() }).parse(input),
     ),
   );
 }
@@ -354,13 +382,14 @@ export async function logBatch(form: {
   productId: string;
   forecastId?: string | null;
   customUnits?: number | null;
+  houseId?: string | null;
   batchNo: string;
   date: string;
   cases: number;
   looseUnits: number;
   notes?: string;
 }) {
-  const parsed = BatchFields.extend({ productId: Id, forecastId: Id.nullable().optional(), customUnits: CustomUnits }).safeParse(form);
+  const parsed = BatchFields.extend({ productId: Id, forecastId: Id.nullable().optional(), customUnits: CustomUnits, houseId: Id.nullable().optional() }).safeParse(form);
   if (!parsed.success) return fieldFail(parsed.error);
   return act((db, actor) => svc.logBatch(db, actor, parsed.data));
 }
@@ -372,7 +401,7 @@ export async function updateBatch(id: string, form: { batchNo: string; date: str
   return act((db, actor) => svc.updateBatch(db, actor, Id.parse(id), parsed.data));
 }
 
-/** Delete a batch record; stock isn't touched. */
+/** Delete a batch record (Admin); the materials it used go back into in-hand stock. */
 export async function deleteBatch(id: string) {
   return act((db, actor) => svc.deleteBatch(db, actor, Id.parse(id)));
 }
@@ -393,13 +422,13 @@ export async function receivePO(id: string) {
   return act((db, actor) => svc.receivePO(db, actor, Id.parse(id)));
 }
 
-/** Receive one item of a purchase request: what actually arrived, plus an optional note. */
-export async function receivePOLine(id: string, ingredientId: string, qty: number, note?: string) {
+/** Receive one item of a purchase request: what actually arrived, the day it arrived (today if left out), plus an optional note. */
+export async function receivePOLine(id: string, ingredientId: string, qty: number, note?: string, date?: string) {
   const parsed = z
-    .object({ qty: z.number().finite().min(0, 'Enter 0 or more.').max(1e9), note: z.string().trim().max(300, 'Keep the note under 300 characters.').optional() })
-    .safeParse({ qty, note });
+    .object({ qty: z.number().finite().min(0, 'Enter 0 or more.').max(1e9), note: z.string().trim().max(300, 'Keep the note under 300 characters.').optional(), date: IsoDate.optional() })
+    .safeParse({ qty, note, date: date || undefined });
   if (!parsed.success) return fieldFail(parsed.error);
-  return act((db, actor) => svc.receivePOLine(db, actor, Id.parse(id), Id.parse(ingredientId), parsed.data.qty, parsed.data.note ?? null));
+  return act((db, actor) => svc.receivePOLine(db, actor, Id.parse(id), Id.parse(ingredientId), parsed.data.qty, parsed.data.note ?? null, parsed.data.date ?? null));
 }
 
 export async function deletePO(id: string) {

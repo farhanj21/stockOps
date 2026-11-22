@@ -1700,3 +1700,42 @@ input.input[readonly],
 .last-updated strong {
   color: var(--strong);
 }
+
+/* ── Production houses ───────────────────────────────────────────────── */
+
+.house-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.house-bar .input {
+  flex: 1 1 220px;
+  max-width: 360px;
+}
+.house-people {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 6px;
+}
+.perm-toggle.compact {
+  align-items: center;
+  padding: 8px 10px;
+}
+.member-perms {
+  margin: 10px 0 0 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+@media (max-width: 520px) {
+  .member-perms {
+    margin-left: 0;
+  }
+}
+.perm-changed {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--gold-ink);
+}

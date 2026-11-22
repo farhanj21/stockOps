@@ -1,4 +1,4 @@
-import { isAdminRole, NO_PERMS, PERMS, type Perms } from '@/lib/roles';
+import { applyOverrides, isAdminRole, NO_PERMS, PERMS, type Perms } from '@/lib/roles';
 import type { Role } from '@/lib/types';
 import { AppError } from './errors';
 
@@ -20,14 +20,21 @@ export interface Actor {
 export function resolveRole(
   builtIn: Role,
   custom: { id: string; name: string; canStock: boolean; canReceive: boolean; canRequest: boolean; canPlan: boolean; canSetup: boolean; canTeam: boolean; canCosts: boolean; canCalc: boolean } | null,
+  /** Permissions an Admin switched on or off for this one person; they win over the role. */
+  overrides?: Partial<Perms> | null,
 ): Pick<Actor, 'role' | 'roleId' | 'perms'> {
-  if (!custom) return { role: builtIn, roleId: builtIn, perms: PERMS[builtIn] ?? NO_PERMS };
-  return {
-    role: custom.name,
-    roleId: custom.id,
-    perms: { stock: custom.canStock, receive: custom.canReceive, request: custom.canRequest, plan: custom.canPlan, setup: custom.canSetup, team: custom.canTeam, costs: custom.canCosts, calc: custom.canCalc },
-  };
+  const base = custom
+    ? {
+        role: custom.name,
+        roleId: custom.id,
+        perms: { stock: custom.canStock, receive: custom.canReceive, request: custom.canRequest, plan: custom.canPlan, setup: custom.canSetup, team: custom.canTeam, costs: custom.canCosts, calc: custom.canCalc },
+      }
+    : { role: builtIn, roleId: builtIn as string, perms: PERMS[builtIn] ?? NO_PERMS };
+  return { ...base, perms: applyOverrides(base.perms, overrides) };
 }
+
+/** Admins and the owner set up production houses and work in all of them. */
+export const isAdmin = (actor: Pick<Actor, 'roleId' | 'isOwner'>) => actor.isOwner || isAdminRole(actor.roleId);
 
 const ACTION_LABEL: Record<keyof Perms, string> = {
   stock: 'change stock counts',
@@ -43,7 +50,7 @@ const ACTION_LABEL: Record<keyof Perms, string> = {
 export const can = (actor: Actor, perm: keyof Perms) => actor.perms[perm];
 
 export function requirePerm(actor: Actor, perm: keyof Perms) {
-  if (!can(actor, perm)) throw new AppError(`The ${actor.role} role can't ${ACTION_LABEL[perm]}.`, 'forbidden');
+  if (!can(actor, perm)) throw new AppError(`Your account (${actor.role}) can't ${ACTION_LABEL[perm]}.`, 'forbidden');
 }
 
 /** A product's recipe and specs (batch size, units per batch, units per case) are part of the formula, so only the built-in Admin role changes them. */

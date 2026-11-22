@@ -52,16 +52,16 @@ interface StoreState {
 
   setMemberRole: (userId: string, roleId: string) => void;
 
-  addForecast: (f: { productId: string; batches: number; date: string; customUnits?: number | null }) => Promise<boolean>;
+  addForecast: (f: { productId: string; batches: number; date: string; customUnits?: number | null; houseId?: string | null }) => Promise<boolean>;
   removeForecast: (id: string) => Promise<Undo | null>;
 
   createPO: (lines: { ingredientId: string; packs: number }[]) => Promise<{ id: string; lines: number } | null>;
   receivePO: (id: string) => Promise<boolean>;
-  receivePOLine: (id: string, ingredientId: string, qty: number, note: string) => Promise<{ closed: boolean } | null>;
+  receivePOLine: (id: string, ingredientId: string, qty: number, note: string, date?: string) => Promise<{ closed: boolean } | null>;
   deletePO: (id: string) => Promise<boolean>;
 }
 
-const EMPTY: Data = { ingredients: [], products: [], recipes: {}, forecasts: [], pos: [], users: [], batches: [], roles: [] };
+const EMPTY: Data = { ingredients: [], products: [], recipes: {}, forecasts: [], pos: [], users: [], batches: [], roles: [], houses: [] };
 const SAVE_DELAY_MS = 500;
 
 export const useStore = create<StoreState>()((set, get) => {
@@ -237,7 +237,8 @@ export const useStore = create<StoreState>()((set, get) => {
     setMemberRole: (userId, roleId) => {
       edit((d) => {
         const role = d.roles.find((r) => r.id === roleId)?.name ?? roleId;
-        return { users: d.users.map((u) => (u.id === userId ? { ...u, roleId, role } : u)) };
+        // A new role starts clean: individual permission changes are dropped (the server does the same).
+        return { users: d.users.map((u) => (u.id === userId ? { ...u, roleId, role, permOverrides: {} } : u)) };
       });
       void send(() => api.setMemberRole(userId, roleId));
     },
@@ -251,7 +252,7 @@ export const useStore = create<StoreState>()((set, get) => {
 
     createPO: (lines) => send(() => api.createPO(lines)),
     receivePO: async (id) => (await send(() => api.receivePO(id))) !== null,
-    receivePOLine: (id, ingredientId, qty, note) => send(() => api.receivePOLine(id, ingredientId, qty, note)),
+    receivePOLine: (id, ingredientId, qty, note, date) => send(() => api.receivePOLine(id, ingredientId, qty, note, date)),
     deletePO: async (id) => (await send(() => api.deletePO(id))) !== null,
   };
 });

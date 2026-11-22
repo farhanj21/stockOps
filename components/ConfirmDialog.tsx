@@ -52,7 +52,7 @@ export function ConfirmDialog() {
       <div className="confirm-backdrop" onClick={() => answer(false)} aria-hidden="true" />
       <div className="confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby={shown.body ? 'confirm-body' : undefined}>
         <div className={`confirm-ico${shown.danger ? ' danger' : ''}`}>
-          <Icon name={shown.danger ? 'trash' : 'alert'} size={20} />
+          <Icon name={shown.danger ? 'trash' : shown.info ? 'check' : 'alert'} size={20} />
         </div>
         <h2 id="confirm-title" className="confirm-title">
           {shown.title}
@@ -62,12 +62,24 @@ export function ConfirmDialog() {
             {shown.body}
           </p>
         )}
-        <div className="confirm-actions">
-          <button ref={cancelRef} type="button" className="btn btn-outline" onClick={() => answer(false)}>
-            {shown.cancelLabel ?? 'Cancel'}
-          </button>
-          <button type="button" className={`btn ${shown.danger ? 'btn-danger' : 'btn-primary'}`} onClick={() => answer(true)}>
-            {shown.confirmLabel ?? 'Confirm'}
+        {shown.lines && shown.lines.length > 0 && (
+          <ul className="confirm-lines tnum">
+            {shown.lines.map(([k, v]) => (
+              <li key={k}>
+                <span>{k}</span>
+                <strong>{v}</strong>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className={`confirm-actions${shown.info ? ' single' : ''}`}>
+          {!shown.info && (
+            <button ref={cancelRef} type="button" className="btn btn-outline" onClick={() => answer(false)}>
+              {shown.cancelLabel ?? 'Cancel'}
+            </button>
+          )}
+          <button ref={shown.info ? cancelRef : undefined} type="button" className={`btn ${shown.danger ? 'btn-danger' : 'btn-primary'}`} onClick={() => answer(true)}>
+            {shown.confirmLabel ?? (shown.info ? 'OK' : 'Confirm')}
           </button>
         </div>
       </div>

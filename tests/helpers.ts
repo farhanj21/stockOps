@@ -22,7 +22,7 @@ export async function actorFor(db: Db, username: string): Promise<Actor> {
     .from(t.users)
     .leftJoin(t.customRoles, eq(t.users.customRoleId, t.customRoles.id))
     .where(eq(t.users.username, username));
-  return { userId: u.id, organizationId: u.organizationId, name: u.name, isOwner: u.isOwner, ...resolveRole(u.role, custom), sessionId: 'test' };
+  return { userId: u.id, organizationId: u.organizationId, name: u.name, isOwner: u.isOwner, ...resolveRole(u.role, custom, u.permOverrides), sessionId: 'test' };
 }
 
 export const as = (a: Actor, role: Role): Actor => ({ ...a, role, roleId: role, perms: PERMS[role] });

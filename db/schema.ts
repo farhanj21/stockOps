@@ -11,6 +11,7 @@ import {
   date,
   index,
   integer,
+  jsonb,
   numeric,
   pgEnum,
   pgTable,
@@ -20,12 +21,13 @@ import {
   timestamp,
   unique,
 } from 'drizzle-orm/pg-core';
+import type { Perms } from '../lib/roles';
 
 export const roleEnum = pgEnum('role', ['Admin', 'Warehouse', 'Production']);
 export const materialKindEnum = pgEnum('material_kind', ['ingredient', 'packaging', 'utility']);
 export const poStatusEnum = pgEnum('po_status', ['Open', 'Received']);
 export const stockFieldEnum = pgEnum('stock_field', ['in_hand', 'pipeline']);
-export const movementReasonEnum = pgEnum('movement_reason', ['count', 'adjust', 'import', 'po_created', 'po_received', 'production_run']);
+export const movementReasonEnum = pgEnum('movement_reason', ['count', 'adjust', 'import', 'po_created', 'po_received', 'production_run', 'batch_deleted']);
 
 const qty = (name: string) => numeric(name, { precision: 14, scale: 3, mode: 'number' });
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
@@ -84,6 +86,8 @@ export const users = pgTable(
     role: roleEnum('role').notNull(),
     /** Set when the person has a custom role; it then decides their permissions instead of `role`. */
     customRoleId: text('custom_role_id').references(() => customRoles.id, { onDelete: 'set null' }),
+    /** Permissions an Admin switched on or off for this one person, on top of their role. */
+    permOverrides: jsonb('perm_overrides').$type<Partial<Perms>>().notNull().default({}),
     /** The person who created the organization. Always an Admin; can't be removed or demoted. */
     isOwner: boolean('is_owner').notNull().default(false),
     active: boolean('active').notNull().default(true),
@@ -105,6 +109,37 @@ export const sessions = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   },
   (t) => [index('sessions_user_idx').on(t.userId)],
+);
+
+// ── Production houses ───────────────────────────────────────────────────────
+
+/**
+ * Independent production departments inside one organization, set up by an Admin. Plans and batches
+ * belong to a house; only the people an Admin adds to a house (and Admins) can plan or log there.
+ * Warehouse stock, materials and recipes are shared by every house.
+ */
+export const productionHouses = pgTable(
+  'production_houses',
+  {
+    id: text('id').primaryKey(),
+    organizationId: orgId(),
+    name: text('name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [unique('production_houses_org_name').on(t.organizationId, t.name)],
+);
+
+export const productionHouseMembers = pgTable(
+  'production_house_members',
+  {
+    houseId: text('house_id')
+      .notNull()
+      .references(() => productionHouses.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.houseId, t.userId] })],
 );
 
 // ── Materials, products, recipes ────────────────────────────────────────────
@@ -176,6 +211,8 @@ export const forecasts = pgTable(
     productId: text('product_id')
       .notNull()
       .references(() => products.id, { onDelete: 'cascade' }),
+    /** Production house it belongs to; null when the organization has none (or it was deleted). */
+    houseId: text('house_id').references(() => productionHouses.id, { onDelete: 'set null' }),
     /** Batches still to run; logging a run counts it down. */
     batches: integer('batches').notNull(),
     /** Custom batch size in units; null = a regular batch as the recipe in Setup says. */
@@ -218,6 +255,8 @@ export const productionBatches = pgTable(
       .notNull()
       .references(() => products.id, { onDelete: 'cascade' }),
     forecastId: text('forecast_id').references(() => forecasts.id, { onDelete: 'set null' }),
+    /** Production house it belongs to; null when the organization has none (or it was deleted). */
+    houseId: text('house_id').references(() => productionHouses.id, { onDelete: 'set null' }),
     /** The recipe's batch weight when the batch was made. */
     plannedKg: qty('planned_kg').notNull(),
     /** The recipe's units per batch and units per case when the batch was made (null on very old records). */
@@ -242,6 +281,21 @@ export const productionBatches = pgTable(
     index('production_batches_org_date_idx').on(t.organizationId, t.producedOn),
     check('production_batches_amounts', sql`${t.actualKg} > 0 and ${t.units} >= 0 and ${t.cases} >= 0 and ${t.materialCost} >= 0`),
   ],
+);
+
+/** What a batch took out of in-hand stock when it was logged, so deleting the batch can put exactly that back. */
+export const productionBatchMaterials = pgTable(
+  'production_batch_materials',
+  {
+    batchId: text('batch_id')
+      .notNull()
+      .references(() => productionBatches.id, { onDelete: 'cascade' }),
+    ingredientId: text('ingredient_id')
+      .notNull()
+      .references(() => ingredients.id, { onDelete: 'cascade' }),
+    qty: qty('qty').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.batchId, t.ingredientId] })],
 );
 
 // ── Purchasing ──────────────────────────────────────────────────────────────

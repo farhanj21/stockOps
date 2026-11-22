@@ -204,6 +204,8 @@ function Requests() {
                           {l.received && (
                             <span className={`subtle tnum`} style={{ display: 'block', fontSize: 11 }}>
                               ✓ {receivedText(l, lineUnit(l))}
+                              {l.received.date && ` · ${fmtDate(l.received.date)}`}
+                              {l.received.by && ` · ${l.received.by}`}
                             </span>
                           )}
                         </span>

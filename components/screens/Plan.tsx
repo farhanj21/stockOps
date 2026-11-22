@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Icon } from '@/components/Icon';
 import { LastUpdated } from '@/components/LastUpdated';
 import { daysFromToday, fmt, fmtDate, inputVal, money, num, plural, qu } from '@/lib/format';
-import { useCurrentUser, useGo, useShowCost } from '@/lib/hooks';
+import { useCurrentUser, useGo, useHouses, useShowCost } from '@/lib/hooks';
 import { packTxt, useModel } from '@/lib/model';
 import { useStore } from '@/lib/store';
 import { toast, useUI, type PlanTab } from '@/lib/ui';
@@ -24,6 +24,10 @@ export function Plan() {
   const { perms } = useCurrentUser();
   const picked = useUI((s) => s.planTab);
   const setUI = useUI((s) => s.set);
+  const hs = useHouses();
+  const houseFilter = useUI((s) => s.houseFilter);
+  // A house that was deleted meanwhile falls back to "all".
+  const house = hs.houses.some((h) => h.id === houseFilter) ? houseFilter : '';
   // The calculator shows recipe quantities, so it's only for roles with "Batch calculator".
   const tabs = TABS.filter(([k]) => k !== 'calc' || perms.calc);
   const tab = picked === 'calc' && !perms.calc ? 'plan' : picked;
@@ -37,6 +41,22 @@ export function Plan() {
         <div className="page-sub">Plan batches, record each batch made, and see monthly and yearly totals.</div>
       </div>
       <LastUpdated />
+      {hs.enabled && (
+        <div className="house-bar">
+          <label htmlFor="house-filter" className="eyebrow">
+            Production house
+          </label>
+          <select id="house-filter" className="input" value={house} onChange={(e) => setUI({ houseFilter: e.target.value, ...(e.target.value ? { planHouse: e.target.value } : {}) })}>
+            <option value="">All production houses</option>
+            {hs.houses.map((h) => (
+              <option key={h.id} value={h.id}>
+                {h.name}
+                {hs.canUse(h.id) ? '' : ' (view only)'}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="tabs" role="tablist" aria-label="Production sections">
         {tabs.map(([k, label]) => (
           <button
@@ -84,6 +104,11 @@ function Planner() {
   const ui = useUI();
   const addForecast = useStore((s) => s.addForecast);
   const removeForecast = useStore((s) => s.removeForecast);
+  const hs = useHouses();
+  // New plans go to one house the person may work in: the one picked here, else the one being viewed, else their first.
+  const planHouse = hs.mine.find((h) => h.id === ui.planHouse)?.id ?? hs.mine.find((h) => h.id === ui.houseFilter)?.id ?? hs.mine[0]?.id ?? '';
+  const noHouse = hs.enabled && !planHouse;
+  const shownPlans = m.forecastsSorted.filter((f) => !ui.houseFilter || !hs.houses.some((h) => h.id === ui.houseFilter) || f.houseId === ui.houseFilter);
 
   const products = m.data.products;
   const pp = m.prodById[ui.planProduct] ?? products[0];
@@ -119,9 +144,9 @@ function Planner() {
   const commitLabel = pb > 0 ? `Commit plan · ${sizeTxt}` : 'Commit plan';
 
   async function commit() {
-    if (pb < 1 || busy) return;
+    if (pb < 1 || busy || noHouse) return;
     setBusy(true);
-    const saved = await addForecast({ productId: pp.id, batches: pb, date: planDate, customUnits: custom ? customUnits : null });
+    const saved = await addForecast({ productId: pp.id, batches: pb, date: planDate, customUnits: custom ? customUnits : null, houseId: planHouse || null });
     setBusy(false);
     if (!saved) return;
     ui.set(custom ? { planCases: '', planLoose: '' } : { planBatches: 0 });
@@ -137,7 +162,8 @@ function Planner() {
         <span>{summary}</span>
         {SHOW_COST && <span className="subtle">Materials {money(impact.materialCost)}</span>}
       </div>
-      <button type="button" className="btn btn-primary btn-lg" disabled={pb < 1 || busy} onClick={commit}>
+      {noHouse && <div className="stock-hint">You haven&apos;t been added to a production house yet. Ask an Admin to add you before planning.</div>}
+      <button type="button" className="btn btn-primary btn-lg" disabled={pb < 1 || busy || noHouse} onClick={commit}>
         {commitLabel}
       </button>
     </>
@@ -150,18 +176,22 @@ function Planner() {
         <h2 className="eyebrow" style={{ margin: 0 }}>
           Committed plans
         </h2>
-        <span className="sec-meta">{plural(m.forecastsSorted.length, 'plan')}</span>
+        <span className="sec-meta">{plural(shownPlans.length, 'plan')}</span>
       </div>
       <div className="plans-grid">
-        {m.forecastsSorted.map((f) => {
+        {shownPlans.map((f) => {
           const p = m.prodById[f.productId];
+          const mayUse = hs.canUse(f.houseId);
           const cases = fmt(Math.floor(num(f.batches) * m.planCases(f)));
           const fUpc = Math.max(1, num(p?.upc));
           const fLoose = f.customUnits ? f.customUnits % fUpc : 0;
           return (
             <div key={f.id} className="plan-card">
               <div className="min0" style={{ flex: 1 }}>
-                <div style={{ fontSize: 14, fontWeight: 700 }}>{p?.name ?? '—'}</div>
+                <div style={{ fontSize: 14, fontWeight: 700 }}>
+                  {p?.name ?? '—'}
+                  {hs.name(f.houseId) && <span className="pill sm neutral" style={{ marginLeft: 6 }}>{hs.name(f.houseId)}</span>}
+                </div>
                 <div className="muted tnum" style={{ marginTop: 2, fontSize: 12 }}>
                   {f.customUnits ? (
                     <>
@@ -179,6 +209,8 @@ function Planner() {
                 type="button"
                 className="btn btn-outline"
                 style={{ padding: '0 14px' }}
+                disabled={!mayUse}
+                title={mayUse ? undefined : `Only people added to ${hs.name(f.houseId)} can log its batches`}
                 onClick={() => {
                   ui.set({ runId: f.id });
                   ui.openSheet('batch');
@@ -190,6 +222,7 @@ function Planner() {
                 type="button"
                 className="icon-btn"
                 aria-label={`Remove plan for ${p?.name ?? 'product'}`}
+                disabled={!mayUse}
                 onClick={async () => {
                   const undo = await removeForecast(f.id);
                   if (undo) toast('Plan removed.', { label: 'Undo', fn: undo });
@@ -201,7 +234,7 @@ function Planner() {
           );
         })}
       </div>
-      {!m.forecastsSorted.length && (
+      {!shownPlans.length && (
         <div className="empty">
           <div className="empty-t">No committed plans</div>
           <div className="empty-s">Pick a product, set batches and commit to allocate stock.</div>
@@ -225,6 +258,20 @@ function Planner() {
                 </option>
               ))}
             </select>
+            {hs.enabled && hs.mine.length > 0 && (
+              <>
+                <label htmlFor="plan-house" className="eyebrow" style={{ display: 'block', margin: '12px 0 8px' }}>
+                  Plan for
+                </label>
+                <select id="plan-house" className="input" value={planHouse} onChange={(e) => ui.set({ planHouse: e.target.value })}>
+                  {hs.mine.map((h) => (
+                    <option key={h.id} value={h.id}>
+                      {h.name}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
             <div className="row-sub tnum" style={{ marginTop: 6 }}>
               {qu(num(pp.batchKg), 'kg')} · {fmt(m.perCase(pp))} cases / batch · in-hand stock covers {plural(coverBatches, 'batch', 'batches')}
             </div>

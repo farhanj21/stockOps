@@ -1,16 +1,17 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { deleteBatch, logBatch, updateBatch } from '@/app/actions';
+import { logBatch, updateBatch } from '@/app/actions';
 import { FormField } from '@/components/FormField';
 import { Icon } from '@/components/Icon';
-import { useCurrentUser, useShowCost } from '@/lib/hooks';
+import { deleteBatchWithNote } from '@/lib/batch-delete';
+import { useCurrentUser, useHouses, useShowCost } from '@/lib/hooks';
 import { isAdminRole } from '@/lib/roles';
 import { fmt, fmtDate, money, num, plural, qu, today } from '@/lib/format';
 import { useModel } from '@/lib/model';
 import { batchFactor, batchMetrics, looseUnitsOf, producedKg, scaledQty, suggestBatchNo, totalUnits, unitWeightG } from '@/lib/production';
 import { useStore } from '@/lib/store';
-import { confirmDialog, toast, useUI } from '@/lib/ui';
+import { toast, useUI } from '@/lib/ui';
 import { SheetHeader } from './Sheet';
 
 /**
@@ -28,9 +29,9 @@ function BatchForm({ editingId }: { editingId?: string }) {
   const SHOW_COST = useShowCost();
   const m = useModel();
   const submit = useStore((s) => s.submit);
-  const send = useStore((s) => s.send);
   const ui = useUI();
   const { roleId } = useCurrentUser();
+  const hs = useHouses();
   const editing = editingId ? m.data.batches.find((b) => b.id === editingId) : undefined;
   const products = m.data.products;
 
@@ -38,6 +39,12 @@ function BatchForm({ editingId }: { editingId?: string }) {
   const startForecast = !editing && ui.runId ? m.forecastsSorted.find((f) => f.id === ui.runId) : undefined;
   const [productId, setProductId] = useState(editing?.productId ?? startForecast?.productId ?? ui.batchProduct ?? products[0]?.id ?? '');
   const [forecastId, setForecastId] = useState<string>(editing?.forecastId ?? startForecast?.id ?? '');
+  // Which production house made it. A batch from a plan belongs to the plan's house.
+  const [housePick, setHousePick] = useState(ui.planHouse || ui.houseFilter);
+  const planHouse = m.forecastsSorted.find((x) => x.id === forecastId)?.houseId ?? null;
+  const houseId = editing ? (editing.houseId ?? '') : (planHouse ?? hs.mine.find((h) => h.id === housePick)?.id ?? hs.mine[0]?.id ?? '');
+  // Organizations with houses: only people an Admin added to this house may log or change its batches.
+  const noAccess = hs.enabled && (editing || planHouse ? !hs.canUse(houseId) : !houseId);
   const p = m.prodById[productId];
   const startDate = editing?.date ?? today();
   // Units split into full cases + loose units for the form fields.
@@ -154,19 +161,10 @@ function BatchForm({ editingId }: { editingId?: string }) {
 
   async function remove() {
     if (!editing || busy) return;
-    const ok = await confirmDialog({
-      title: `Delete batch ${editing.batchNo}?`,
-      body: "The batch record is removed from batches and reports. In-hand stock doesn't change. This can't be undone.",
-      confirmLabel: 'Delete batch',
-      danger: true,
-    });
-    if (!ok) return;
     setBusy(true);
-    const res = await send(() => deleteBatch(editing.id));
+    const gone = await deleteBatchWithNote(editing);
     setBusy(false);
-    if (!res) return;
-    ui.set({ sheetOpen: false });
-    toast(`Batch ${res.batchNo} deleted.`);
+    if (gone) ui.set({ sheetOpen: false });
   }
 
   async function save(e: FormEvent) {
@@ -188,9 +186,9 @@ function BatchForm({ editingId }: { editingId?: string }) {
       notes: f.notes,
     };
     setBusy(true);
-    const res = editing ? await submit(() => updateBatch(editing.id, fields)) : await submit(() => logBatch({ ...fields, productId, forecastId: forecastId || null, customUnits: custom ? customUnits : null }));
+    const res = editing ? await submit(() => updateBatch(editing.id, fields)) : await submit(() => logBatch({ ...fields, productId, forecastId: forecastId || null, customUnits: custom ? customUnits : null, houseId: houseId || null }));
     setBusy(false);
-    if (!res.ok) return setErr(res.fieldErrors ?? { batchNo: res.error });
+    if (!res.ok) return setErr(res.fieldErrors?.houseId ? { batchNo: res.fieldErrors.houseId } : (res.fieldErrors ?? { batchNo: res.error }));
     ui.set({ sheetOpen: false });
     if (editing) toast(`Batch ${res.value.batchNo} updated.`);
     else
@@ -216,6 +214,27 @@ function BatchForm({ editingId }: { editingId?: string }) {
             ))}
           </select>
         </FormField>
+
+        {hs.enabled && (editing || planHouse || hs.mine.length > 0) && (
+          <FormField id="bt-house" label="Production house">
+            {editing || planHouse ? (
+              <input id="bt-house" className="input" value={hs.name(houseId) || 'No production house'} disabled readOnly />
+            ) : (
+              <select id="bt-house" className="input" value={houseId} onChange={(e) => setHousePick(e.target.value)}>
+                {hs.mine.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+        )}
+        {noAccess && (
+          <div className="stock-hint">
+            {houseId ? `Only people an Admin added to ${hs.name(houseId)} can ${editing ? 'change its batch records' : 'log its batches'}.` : "You haven't been added to a production house yet. Ask an Admin to add you before logging batches."}
+          </div>
+        )}
 
         {!editing && (
           <FormField id="bt-plan" label="From plan">
@@ -394,9 +413,14 @@ function BatchForm({ editingId }: { editingId?: string }) {
           </div>
         )}
         {noRecipe && <div className="stock-hint">{p?.name} has no recipe yet. An Admin needs to add it in Setup before batches can be logged.</div>}
-        {editing && <div className="subtle" style={{ fontSize: 12 }}>Editing a record doesn&apos;t change stock. The material cost stays as it was when the batch was logged.</div>}
+        {editing && (
+          <div className="subtle" style={{ fontSize: 12 }}>
+            Editing a record doesn&apos;t change stock. The material cost stays as it was when the batch was logged.
+            {isAdminRole(roleId) && ' Deleting the batch returns the materials it used to in-hand stock.'}
+          </div>
+        )}
 
-        <button type="submit" className="btn btn-primary btn-lg" disabled={busy || short.length > 0 || noRecipe}>
+        <button type="submit" className="btn btn-primary btn-lg" disabled={busy || short.length > 0 || noRecipe || noAccess}>
           {busy ? 'Saving…' : editing ? 'Save changes' : `Log batch ${f.batchNo.trim().toUpperCase()}`}
         </button>
         {editing && isAdminRole(roleId) && (
