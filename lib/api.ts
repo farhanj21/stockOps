@@ -6,12 +6,18 @@ export interface Me {
   userId: string;
   org: Organization;
   isOwner: boolean;
+  /** The owner or anyone with the Admin role: sets up production houses and works in all of them. */
+  isAdmin: boolean;
   /** Role name to show. */
   role: string;
   /** Built-in role name or custom role id. */
   roleId: string;
-  /** What this person may change (the server enforces the same). */
+  /** What this person may see and change (the server enforces the same). */
   perms: Perms;
+  /** The production house all the data in this snapshot belongs to; null when the organization has no houses. */
+  houseId: string | null;
+  /** The organization has production houses, but an Admin hasn't added this person to one yet. */
+  houseless: boolean;
   /** Demo conveniences (sign-in shortcuts for the demo organization) are on. */
   demo: boolean;
   /** The owner can load the sample plant ("Load sample data"): always in development. */

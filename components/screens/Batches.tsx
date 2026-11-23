@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { Icon } from '@/components/Icon';
 import { deleteBatchWithNote } from '@/lib/batch-delete';
-import { useCurrentUser, useHouses, useShowCost } from '@/lib/hooks';
+import { useCurrentUser, useShowCost } from '@/lib/hooks';
 import { isAdminRole } from '@/lib/roles';
 import { batchRows, downloadWorkbook, totalsRows } from '@/lib/export';
 import { fmt, fmtDate, money, plural, qu } from '@/lib/format';
@@ -23,13 +23,14 @@ function openBatch(id?: string) {
 }
 
 function NoBatches({ filtered }: { filtered?: boolean }) {
+  const canLog = useCurrentUser().perms.plan;
   return (
     <div className="empty">
       <div className="empty-t">{filtered ? 'No batches match' : 'No batches logged yet'}</div>
       <div className="empty-s">
-        {filtered ? 'Try another product, month or production house.' : 'Each batch made gets a number, a production date and its kg, units and cases.'}
+        {filtered ? 'Try another product or month.' : 'Each batch made gets a number, a production date and its kg, units and cases.'}
       </div>
-      {!filtered && (
+      {!filtered && canLog && (
         <button type="button" className="btn btn-primary" style={{ marginTop: 14 }} onClick={() => openBatch()}>
           Log a batch
         </button>
@@ -44,13 +45,14 @@ function NoBatches({ filtered }: { filtered?: boolean }) {
 export function BatchRecords() {
   const SHOW_COST = useShowCost();
   // Production can edit batch records; only an Admin deletes them.
-  const canDelete = isAdminRole(useCurrentUser().roleId);
-  const hs = useHouses();
-  const house = useUI((s) => s.houseFilter);
+  const { roleId, perms } = useCurrentUser();
+  const canDelete = isAdminRole(roleId);
+  // People who may only view production can't log or correct batches.
+  const canLog = perms.plan;
   const m = useModel();
   const [product, setProduct] = useState('');
   const [month, setMonth] = useState('');
-  const all = m.data.batches.filter((b) => !house || b.houseId === house);
+  const all = m.data.batches;
   const { months } = periodsWithData(all);
   const rows = all.filter((b) => (!product || b.productId === product) && (!month || b.date.startsWith(month)));
   const t = totals(rows);
@@ -86,13 +88,15 @@ export function BatchRecords() {
         >
           <Icon name="download" size={16} /> Export
         </button>
-        <button type="button" className="btn btn-primary" style={{ marginLeft: 0 }} onClick={() => openBatch()}>
-          <Icon name="plus" size={16} stroke={2.2} /> Log a batch
-        </button>
+        {canLog && (
+          <button type="button" className="btn btn-primary" style={{ marginLeft: 0 }} onClick={() => openBatch()}>
+            <Icon name="plus" size={16} stroke={2.2} /> Log a batch
+          </button>
+        )}
       </div>
 
       {!all.length ? (
-        <NoBatches filtered={!!house && m.data.batches.length > 0} />
+        <NoBatches />
       ) : !rows.length ? (
         <NoBatches filtered />
       ) : (
@@ -117,7 +121,6 @@ export function BatchRecords() {
                   <th>Batch no.</th>
                   <th>Date</th>
                   <th>Product</th>
-                  {hs.enabled && <th>House</th>}
                   <th className="num">Kg made</th>
                   <th className="num">Wastage</th>
                   <th className="num">Units</th>
@@ -138,7 +141,6 @@ export function BatchRecords() {
                       </th>
                       <td>{fmtDate(b.date)}</td>
                       <td>{m.prodById[b.productId]?.name ?? '—'}</td>
-                      {hs.enabled && <td className="muted">{hs.name(b.houseId) || '—'}</td>}
                       <td className="num">{qu(b.actualKg, 'kg')}</td>
                       <td className={`num${x.wastageKg > 0 ? ' warn-text' : ''}`}>
                         {b.plannedUnits ? `${fmt(x.wastageUnits)} units · ` : ''}
@@ -151,9 +153,11 @@ export function BatchRecords() {
                       <td className="muted">{b.by}</td>
                       <td>
                         <div style={{ display: 'flex', gap: 2, justifyContent: 'flex-end' }}>
-                          <button type="button" className="icon-btn" aria-label={`Edit batch ${b.batchNo}`} title="Edit" onClick={() => openBatch(b.id)}>
-                            <Icon name="edit" size={16} stroke={2} />
-                          </button>
+                          {canLog && (
+                            <button type="button" className="icon-btn" aria-label={`Edit batch ${b.batchNo}`} title="Edit" onClick={() => openBatch(b.id)}>
+                              <Icon name="edit" size={16} stroke={2} />
+                            </button>
+                          )}
                           {canDelete && (
                             <button type="button" className="icon-btn" aria-label={`Delete batch ${b.batchNo}`} title="Delete" style={{ color: 'var(--danger)' }} onClick={() => void deleteBatchWithNote(b)}>
                               <Icon name="trash" size={16} stroke={2} />
@@ -176,10 +180,10 @@ export function BatchRecords() {
 function BatchCard({ b }: { b: Batch }) {
   const SHOW_COST = useShowCost();
   const m = useModel();
-  const houseName = useHouses().name(b.houseId);
+  const canLog = useCurrentUser().perms.plan;
   const x = batchMetrics(b);
   return (
-    <button type="button" className="card pad batch-card" onClick={() => openBatch(b.id)} aria-label={`Batch ${b.batchNo}, edit`}>
+    <button type="button" className="card pad batch-card" disabled={!canLog} onClick={() => openBatch(b.id)} aria-label={canLog ? `Batch ${b.batchNo}, edit` : `Batch ${b.batchNo}`}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'baseline' }}>
         <span className="tnum" style={{ fontSize: 15, fontWeight: 700, color: 'var(--strong)' }}>
           {b.batchNo}
@@ -190,7 +194,6 @@ function BatchCard({ b }: { b: Batch }) {
       </div>
       <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
         {m.prodById[b.productId]?.name ?? '—'}
-        {houseName && <span className="subtle" style={{ fontWeight: 400 }}> · {houseName}</span>}
       </div>
       <div className="muted tnum" style={{ fontSize: 12, marginTop: 6 }}>
         {qu(b.actualKg, 'kg')} · {fmt(b.units)} units · {fmt(b.cases)} cases
@@ -220,14 +223,13 @@ function BatchCard({ b }: { b: Batch }) {
 export function ProductionReports() {
   const SHOW_COST = useShowCost();
   const m = useModel();
-  const house = useUI((s) => s.houseFilter);
-  const all = m.data.batches.filter((b) => !house || b.houseId === house);
+  const all = m.data.batches;
   const { months, years } = periodsWithData(all);
   const [mode, setMode] = useState<'month' | 'year'>('month');
   const [pick, setPick] = useState<{ month?: string; year?: string }>({});
   const [productPick, setProductPick] = useState('');
 
-  if (!all.length) return <NoBatches filtered={!!house && m.data.batches.length > 0} />;
+  if (!all.length) return <NoBatches />;
 
   const period = mode === 'month' ? (pick.month && months.includes(pick.month) ? pick.month : months[0]) : pick.year && years.includes(pick.year) ? pick.year : years[0];
   const year = period.slice(0, 4);

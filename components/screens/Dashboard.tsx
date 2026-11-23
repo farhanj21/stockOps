@@ -45,8 +45,17 @@ const QUICK_ACTIONS: Record<Role, QuickAction[]> = {
   ],
 };
 
-/** Custom roles: the same kinds of shortcuts, picked from what the role is allowed to do. */
+/** What a shortcut needs: nobody is offered a screen they can't open. */
+const ACTION_NEEDS: Record<ActionKey, keyof Perms> = { plan: 'viewPlan', batch: 'plan', stock: 'viewStock', stockLow: 'viewStock', orders: 'viewOrders', setup: 'setup' };
+
+/** Built-in roles have a fixed list; custom roles get the same kinds of shortcuts, picked from what the role is allowed to do. */
 function quickActionsFor(roleId: string, perms: Perms): QuickAction[] {
+  return allQuickActions(roleId, perms)
+    .filter((a) => perms[ACTION_NEEDS[a.to]])
+    .slice(0, 4);
+}
+
+function allQuickActions(roleId: string, perms: Perms): QuickAction[] {
   if (isBuiltInRole(roleId)) return QUICK_ACTIONS[roleId];
   const list: QuickAction[] = [];
   if (perms.plan) list.push({ title: 'Plan batches', sub: 'Forecast & preview', icon: 'calendar', to: 'plan' });
@@ -57,7 +66,7 @@ function quickActionsFor(roleId: string, perms: Perms): QuickAction[] {
   if (!perms.stock) list.push({ title: 'Check stock', sub: 'View only', icon: 'box', to: 'stock' });
   list.push({ title: 'Purchase Requests', sub: perms.request ? 'Review & generate' : 'View only', icon: 'receipt', to: 'orders' });
   list.push({ title: 'Below-par items', sub: 'Filtered stock list', icon: 'alert', to: 'stockLow' });
-  return list.slice(0, 4);
+  return list;
 }
 
 export function Dashboard() {
@@ -81,6 +90,7 @@ export function Dashboard() {
 
   const suggestCost = m.suggestions.reduce((a, x) => a + x.cost, 0);
   const openLines = m.openPOs.reduce((a, p) => a + p.lines.filter((l) => !l.received).length, 0);
+  const actions = quickActionsFor(roleId, perms);
   const alertLine = (i: (typeof m.alerts)[number]) =>
     `In-hand ${fmt(num(i.inHand))} + Pipeline ${fmt(num(i.pipeline))} = ${qu(m.total(i), i.unit)} · Par ${qu(num(i.par), i.unit)}`;
 
@@ -106,38 +116,47 @@ export function Dashboard() {
 
       <div className={`col${hasQuery ? ' w-only' : ''}`} style={{ gap: 24 }}>
         <div className="kpis w-only">
-          <button type="button" className="kpi" onClick={() => go('stock', { stockFilter: 'low' })}>
-            <span className="kpi-k">Below par</span>
-            <span className="kpi-v" style={{ color: 'var(--danger)' }}>
-              {m.alerts.length}
-            </span>
-            <span className="kpi-m">materials under par level</span>
-          </button>
-          <button type="button" className="kpi" onClick={() => go('orders')}>
-            <span className="kpi-k">Suggested requests</span>
-            <span className="kpi-v" style={{ color: 'var(--warn)' }}>
-              {m.suggestions.length}
-            </span>
-            <span className="kpi-m">{SHOW_COST ? `${money(suggestCost)} est. at pack sizes` : 'items ready to request'}</span>
-          </button>
-          <button type="button" className="kpi" onClick={() => go('orders')}>
-            <span className="kpi-k">Open requests</span>
-            <span className="kpi-v" style={{ color: 'var(--info)' }}>
-              {m.openPOs.length}
-            </span>
-            <span className="kpi-m">{m.openPOs.length ? `${plural(openLines, 'item')} awaiting delivery` : 'nothing awaiting delivery'}</span>
-          </button>
-          <button type="button" className="kpi dark" onClick={() => perms.plan && go('plan')}>
-            <span className="kpi-k">Committed batches</span>
-            <span className="kpi-v">{m.committedBatches}</span>
-            <span className="kpi-m">
-              {plural(m.data.forecasts.length, 'plan')} · {fmt(m.committedCases)} cases
-            </span>
-          </button>
+          {perms.viewStock && (
+            <button type="button" className="kpi" onClick={() => go('stock', { stockFilter: 'low' })}>
+              <span className="kpi-k">Below par</span>
+              <span className="kpi-v" style={{ color: 'var(--danger)' }}>
+                {m.alerts.length}
+              </span>
+              <span className="kpi-m">materials under par level</span>
+            </button>
+          )}
+          {perms.viewOrders && (
+            <button type="button" className="kpi" onClick={() => go('orders')}>
+              <span className="kpi-k">Suggested requests</span>
+              <span className="kpi-v" style={{ color: 'var(--warn)' }}>
+                {m.suggestions.length}
+              </span>
+              <span className="kpi-m">{SHOW_COST ? `${money(suggestCost)} est. at pack sizes` : 'items ready to request'}</span>
+            </button>
+          )}
+          {perms.viewOrders && (
+            <button type="button" className="kpi" onClick={() => go('orders')}>
+              <span className="kpi-k">Open requests</span>
+              <span className="kpi-v" style={{ color: 'var(--info)' }}>
+                {m.openPOs.length}
+              </span>
+              <span className="kpi-m">{m.openPOs.length ? `${plural(openLines, 'item')} awaiting delivery` : 'nothing awaiting delivery'}</span>
+            </button>
+          )}
+          {perms.viewPlan && (
+            <button type="button" className="kpi dark" onClick={() => go('plan')}>
+              <span className="kpi-k">Committed batches</span>
+              <span className="kpi-v">{m.committedBatches}</span>
+              <span className="kpi-m">
+                {plural(m.data.forecasts.length, 'plan')} · {fmt(m.committedCases)} cases
+              </span>
+            </button>
+          )}
         </div>
 
         <GetStarted />
         <div className="home-grid">
+          {perms.viewStock && (
           <section style={{ gridArea: 'alerts' }} className="min0">
             <div className="sec-head">
               <h2 className="eyebrow" style={{ margin: 0 }}>
@@ -189,7 +208,9 @@ export function Dashboard() {
               </div>
             )}
           </section>
+          )}
 
+          {actions.length > 0 && (
           <section style={{ gridArea: 'actions' }} className="min0">
             <div className="sec-head">
               <h2 className="eyebrow" style={{ margin: 0 }}>
@@ -197,7 +218,7 @@ export function Dashboard() {
               </h2>
             </div>
             <div className="actions">
-              {quickActionsFor(roleId, perms).map((a, ix) => (
+              {actions.map((a, ix) => (
                 <button key={a.title} type="button" className={`action${ix === 0 ? ' dark' : ''}`} onClick={() => run(a.to)}>
                   <span className="action-ico">
                     <Icon name={a.icon} size={18} stroke={a.iconStroke ?? 2} />
@@ -210,7 +231,9 @@ export function Dashboard() {
               ))}
             </div>
           </section>
+          )}
 
+          {(perms.viewStock || perms.viewPlan) && (
           <section style={{ gridArea: 'capacity' }} className="min0">
             <div className="sec-head">
               <h2 className="eyebrow" style={{ margin: 0 }}>
@@ -243,8 +266,10 @@ export function Dashboard() {
               })}
             </div>
           </section>
+          )}
 
           <section style={{ gridArea: 'side', gap: 24 }} className="col min0 w-only">
+            {perms.viewPlan && (
             <div>
               <div className="sec-head">
                 <h2 className="eyebrow" style={{ margin: 0 }}>
@@ -270,6 +295,8 @@ export function Dashboard() {
                 {!m.forecastsSorted.length && <div className="empty-inline">No committed plans.</div>}
               </div>
             </div>
+            )}
+            {perms.viewOrders && (
             <div>
               <div className="sec-head">
                 <h2 className="eyebrow" style={{ margin: 0 }}>
@@ -296,6 +323,7 @@ export function Dashboard() {
                 {!m.openPOs.length && <div className="empty-inline">No open purchase requests.</div>}
               </div>
             </div>
+            )}
           </section>
         </div>
       </div>

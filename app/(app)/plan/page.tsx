@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: 'Production plan' };
 
 export default function PlanPage() {
   return (
-    <RequirePerm perm="plan">
+    <RequirePerm perm="viewPlan">
       <Plan />
     </RequirePerm>
   );

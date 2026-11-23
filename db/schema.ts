@@ -35,6 +35,8 @@ const orgId = () =>
   text('organization_id')
     .notNull()
     .references(() => organizations.id, { onDelete: 'cascade' });
+/** The production house a row belongs to; null while the organization runs as one plant (no houses). */
+const houseId = () => text('house_id').references(() => productionHouses.id, { onDelete: 'cascade' });
 
 // ── Organizations, people, sessions ─────────────────────────────────────────
 
@@ -52,7 +54,7 @@ export const organizations = pgTable('organizations', {
 
 /**
  * Roles an Admin defines on top of the built-in Admin / Warehouse / Production, each with its own
- * set of permissions. Everyone can view everything and raise purchase orders; these gate changes.
+ * set of permissions: what its people may see (stock, requests, production) and what they may change.
  */
 export const customRoles = pgTable(
   'custom_roles',
@@ -60,6 +62,9 @@ export const customRoles = pgTable(
     id: text('id').primaryKey(),
     organizationId: orgId(),
     name: text('name').notNull(),
+    canViewStock: boolean('can_view_stock').notNull().default(true),
+    canViewOrders: boolean('can_view_orders').notNull().default(true),
+    canViewPlan: boolean('can_view_plan').notNull().default(true),
     canStock: boolean('can_stock').notNull().default(false),
     canReceive: boolean('can_receive').notNull().default(false),
     canRequest: boolean('can_request').notNull().default(false),
@@ -105,6 +110,8 @@ export const sessions = pgTable(
     userId: text('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    /** The production house this device is working in; the first one the person may use when null or no longer allowed. */
+    houseId: text('house_id').references(() => productionHouses.id, { onDelete: 'set null' }),
     createdAt: createdAt(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   },
@@ -114,9 +121,10 @@ export const sessions = pgTable(
 // ── Production houses ───────────────────────────────────────────────────────
 
 /**
- * Independent production departments inside one organization, set up by an Admin. Plans and batches
- * belong to a house; only the people an Admin adds to a house (and Admins) can plan or log there.
- * Warehouse stock, materials and recipes are shared by every house.
+ * Independent production houses inside one organization, set up by an Admin. Each house has its own
+ * materials, warehouse stock, recipes, purchase requests, plans and batches; only the people an Admin
+ * adds to a house (and Admins) can see or change anything in it. An organization without houses runs
+ * as one plant, with house_id null everywhere.
  */
 export const productionHouses = pgTable(
   'production_houses',
@@ -149,6 +157,7 @@ export const ingredients = pgTable(
   {
     id: text('id').primaryKey(),
     organizationId: orgId(),
+    houseId: houseId(),
     name: text('name').notNull(),
     unit: text('unit').notNull().default('kg'),
     kind: materialKindEnum('kind').notNull().default('ingredient'),
@@ -163,7 +172,7 @@ export const ingredients = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    unique('ingredients_org_name').on(t.organizationId, t.name),
+    unique('ingredients_house_name').on(t.organizationId, t.houseId, t.name).nullsNotDistinct(),
     check('ingredients_non_negative', sql`${t.cost} >= 0 and ${t.par} >= 0 and ${t.inHand} >= 0 and ${t.pipeline} >= 0`),
     check('ingredients_pack_positive', sql`${t.pack} > 0`),
   ],
@@ -174,6 +183,7 @@ export const products = pgTable(
   {
     id: text('id').primaryKey(),
     organizationId: orgId(),
+    houseId: houseId(),
     name: text('name').notNull(),
     batchKg: qty('batch_kg').notNull(),
     unitsPerBatch: integer('units_per_batch').notNull(),
@@ -182,7 +192,7 @@ export const products = pgTable(
     unitWeightG: qty('unit_weight_g'),
     position: integer('position').notNull().default(0),
   },
-  (t) => [unique('products_org_name').on(t.organizationId, t.name)],
+  (t) => [unique('products_house_name').on(t.organizationId, t.houseId, t.name).nullsNotDistinct()],
 );
 
 /** Bill of materials: absolute quantity per batch. Mix % is derived as qty ÷ batch weight. */
@@ -211,8 +221,7 @@ export const forecasts = pgTable(
     productId: text('product_id')
       .notNull()
       .references(() => products.id, { onDelete: 'cascade' }),
-    /** Production house it belongs to; null when the organization has none (or it was deleted). */
-    houseId: text('house_id').references(() => productionHouses.id, { onDelete: 'set null' }),
+    houseId: houseId(),
     /** Batches still to run; logging a run counts it down. */
     batches: integer('batches').notNull(),
     /** Custom batch size in units; null = a regular batch as the recipe in Setup says. */
@@ -248,15 +257,14 @@ export const productionBatches = pgTable(
   {
     id: text('id').primaryKey(),
     organizationId: orgId(),
-    /** Unique within the organization, e.g. B-261023-01. */
+    /** Unique within the production house, e.g. B-261023-01. */
     batchNo: text('batch_no').notNull(),
     producedOn: date('produced_on', { mode: 'string' }).notNull(),
     productId: text('product_id')
       .notNull()
       .references(() => products.id, { onDelete: 'cascade' }),
     forecastId: text('forecast_id').references(() => forecasts.id, { onDelete: 'set null' }),
-    /** Production house it belongs to; null when the organization has none (or it was deleted). */
-    houseId: text('house_id').references(() => productionHouses.id, { onDelete: 'set null' }),
+    houseId: houseId(),
     /** The recipe's batch weight when the batch was made. */
     plannedKg: qty('planned_kg').notNull(),
     /** The recipe's units per batch and units per case when the batch was made (null on very old records). */
@@ -277,7 +285,7 @@ export const productionBatches = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    unique('production_batches_org_no').on(t.organizationId, t.batchNo),
+    unique('production_batches_house_no').on(t.organizationId, t.houseId, t.batchNo).nullsNotDistinct(),
     index('production_batches_org_date_idx').on(t.organizationId, t.producedOn),
     check('production_batches_amounts', sql`${t.actualKg} > 0 and ${t.units} >= 0 and ${t.cases} >= 0 and ${t.materialCost} >= 0`),
   ],
@@ -305,6 +313,7 @@ export const purchaseOrders = pgTable(
   {
     id: text('id').primaryKey(),
     organizationId: orgId(),
+    houseId: houseId(),
     /** Number shown to people, e.g. PO-2041. Unique within the organization. */
     code: text('code').notNull(),
     status: poStatusEnum('status').notNull().default('Open'),
@@ -347,6 +356,7 @@ export const stockMovements = pgTable(
   {
     id: serial('id').primaryKey(),
     organizationId: orgId(),
+    houseId: houseId(),
     ingredientId: text('ingredient_id')
       .notNull()
       .references(() => ingredients.id, { onDelete: 'cascade' }),

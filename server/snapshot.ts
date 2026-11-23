@@ -6,55 +6,75 @@ import { demoMode, sampleDataEnabled } from '@/db/seed';
 import type { Snapshot } from '@/lib/api';
 import { applyOverrides, BUILT_IN_ROLES, overridesFrom } from '@/lib/roles';
 import type { Data, RecipeLine } from '@/lib/types';
-import { can, resolveRole, type Actor } from './actor';
+import { can, inHouse, isAdmin, resolveRole, type Actor, type Scope } from './actor';
 
 /**
- * Everything one organization's app shows, in the shape the client works with.
- * The team list is only included in full for roles that manage people.
+ * Who appears in the team list: everyone in the organization, only the people of the scope's
+ * production house (Admins left out, since they belong to the whole organization), or only the person asking.
  */
-export async function loadData(db: Db, organizationId: string, people: { all: boolean; selfId?: string } = { all: true }): Promise<Data> {
-  const org = organizationId;
+export type People = { show: 'all' | 'house' | 'self'; selfId?: string };
+
+/**
+ * Everything one production house's screens show (or the whole organization's, when it has no
+ * houses), in the shape the client works with. Nothing of another house is read.
+ */
+export async function loadData(db: Db, scope: Scope, people: People = { show: 'all' }): Promise<Data> {
+  const org = scope.organizationId;
   const receiver = alias(t.users, 'receiver');
   const lineReceiver = alias(t.users, 'line_receiver');
   const [ingredients, products, forecasts, pos, users, batches, customRoles, [poSeq], [lastStock], [orgRow], houses, houseMembers] = await Promise.all([
-    db.select().from(t.ingredients).where(eq(t.ingredients.organizationId, org)).orderBy(asc(t.ingredients.position), asc(t.ingredients.name)),
-    db.select().from(t.products).where(eq(t.products.organizationId, org)).orderBy(asc(t.products.position), asc(t.products.name)),
+    db
+      .select()
+      .from(t.ingredients)
+      .where(and(eq(t.ingredients.organizationId, org), inHouse(t.ingredients.houseId, scope)))
+      .orderBy(asc(t.ingredients.position), asc(t.ingredients.name)),
+    db
+      .select()
+      .from(t.products)
+      .where(and(eq(t.products.organizationId, org), inHouse(t.products.houseId, scope)))
+      .orderBy(asc(t.products.position), asc(t.products.name)),
     db
       .select({ f: t.forecasts, by: t.users.name })
       .from(t.forecasts)
       .leftJoin(t.users, eq(t.forecasts.createdBy, t.users.id))
-      .where(and(eq(t.forecasts.organizationId, org), isNull(t.forecasts.deletedAt), gt(t.forecasts.batches, 0)))
+      .where(and(eq(t.forecasts.organizationId, org), inHouse(t.forecasts.houseId, scope), isNull(t.forecasts.deletedAt), gt(t.forecasts.batches, 0)))
       .orderBy(asc(t.forecasts.targetDate), asc(t.forecasts.createdAt)),
     db
       .select({ po: t.purchaseOrders, by: t.users.name, receivedBy: receiver.name })
       .from(t.purchaseOrders)
       .leftJoin(t.users, eq(t.purchaseOrders.createdBy, t.users.id))
       .leftJoin(receiver, eq(t.purchaseOrders.receivedBy, receiver.id))
-      .where(eq(t.purchaseOrders.organizationId, org))
+      .where(and(eq(t.purchaseOrders.organizationId, org), inHouse(t.purchaseOrders.houseId, scope)))
       .orderBy(desc(t.purchaseOrders.placedOn), desc(t.purchaseOrders.createdAt)),
     db
       .select()
       .from(t.users)
-      .where(and(eq(t.users.organizationId, org), eq(t.users.active, true), ...(people.all ? [] : [eq(t.users.id, people.selfId ?? '')])))
+      .where(and(eq(t.users.organizationId, org), eq(t.users.active, true)))
       .orderBy(desc(t.users.isOwner), asc(t.users.createdAt), asc(t.users.name)),
     db
       .select({ b: t.productionBatches, by: t.users.name })
       .from(t.productionBatches)
       .leftJoin(t.users, eq(t.productionBatches.createdBy, t.users.id))
-      .where(eq(t.productionBatches.organizationId, org))
+      .where(and(eq(t.productionBatches.organizationId, org), inHouse(t.productionBatches.houseId, scope)))
       .orderBy(desc(t.productionBatches.producedOn), desc(t.productionBatches.createdAt)),
     db.select().from(t.customRoles).where(eq(t.customRoles.organizationId, org)).orderBy(asc(t.customRoles.createdAt), asc(t.customRoles.name)),
-    // Highest PO number ever raised, including deleted orders, so a number is never reused.
+    // Highest PO number ever raised in the organization, including deleted orders, so a number is never reused.
     db
       .select({ max: sql<number | null>`max(nullif(regexp_replace(${t.stockMovements.ref}, '[^0-9]', '', 'g'), '')::bigint)` })
       .from(t.stockMovements)
       .where(and(eq(t.stockMovements.organizationId, org), eq(t.stockMovements.reason, 'po_created'))),
-    // Last time someone changed stock: a count, adjustment, import or delivery received.
+    // Last time someone changed this house's stock: a count, adjustment, import or delivery received.
     db
       .select({ at: t.stockMovements.createdAt, by: t.users.name })
       .from(t.stockMovements)
       .leftJoin(t.users, eq(t.stockMovements.userId, t.users.id))
-      .where(and(eq(t.stockMovements.organizationId, org), inArray(t.stockMovements.reason, ['count', 'adjust', 'import', 'po_received', 'batch_deleted'])))
+      .where(
+        and(
+          eq(t.stockMovements.organizationId, org),
+          inHouse(t.stockMovements.houseId, scope),
+          inArray(t.stockMovements.reason, ['count', 'adjust', 'import', 'po_received', 'batch_deleted']),
+        ),
+      )
       .orderBy(desc(t.stockMovements.createdAt))
       .limit(1),
     db.select({ lastRequestNo: t.organizations.lastRequestNo }).from(t.organizations).where(eq(t.organizations.id, org)),
@@ -87,6 +107,13 @@ export async function loadData(db: Db, organizationId: string, people: { all: bo
   const recipes: Record<string, RecipeLine[]> = {};
   for (const p of products) recipes[p.id] = [];
   for (const l of lines) (recipes[l.productId] ??= []).push({ ing: l.ingredientId, qty: l.qtyPerBatch });
+
+  const inThisHouse = new Set(houseMembers.filter((x) => x.houseId === scope.houseId).map((x) => x.userId));
+  const shown = users.filter((u) => {
+    if (people.show === 'all' || u.id === people.selfId) return true;
+    if (people.show === 'self') return false;
+    return inThisHouse.has(u.id) && !u.isOwner && !(u.role === 'Admin' && !u.customRoleId);
+  });
 
   return {
     ingredients: ingredients.map((i) => ({
@@ -141,7 +168,7 @@ export async function loadData(db: Db, organizationId: string, people: { all: bo
       notes: b.notes ?? '',
       by: by ?? '—',
     })),
-    users: users.map((u) => {
+    users: shown.map((u) => {
       const r = resolveRole(u.role, (u.customRoleId && customById.get(u.customRoleId)) || null);
       return { id: u.id, name: u.name, username: u.username, email: u.email ?? '', roleId: r.roleId, role: r.role, isOwner: u.isOwner, permOverrides: overridesFrom(r.perms, applyOverrides(r.perms, u.permOverrides)) };
     }),
@@ -153,18 +180,52 @@ export async function loadData(db: Db, organizationId: string, people: { all: bo
   };
 }
 
+/**
+ * What the signed-in person gets: their production house's data, cut down to what their
+ * permissions let them see. Other houses are never included, not even by name, unless the
+ * person may work in them.
+ */
 export async function loadSnapshot(db: Db, actor: Actor): Promise<Snapshot> {
-  const [data, [org]] = await Promise.all([
-    loadData(db, actor.organizationId, { all: can(actor, 'team'), selfId: actor.userId }),
+  const admin = isAdmin(actor);
+  const show = !can(actor, 'team') ? 'self' : admin || !actor.houseId ? 'all' : 'house';
+  const [full, [org]] = await Promise.all([
+    loadData(db, actor, { show, selfId: actor.userId }),
     db
       .select({ id: t.organizations.id, name: t.organizations.name, logoUpdatedAt: t.organizations.logoUpdatedAt })
       .from(t.organizations)
       .where(eq(t.organizations.id, actor.organizationId)),
   ]);
+  const p = actor.perms;
+  const seesStock = p.viewStock || p.viewOrders || p.viewPlan;
+  const data: Data = actor.houseless
+    ? { ...full, ingredients: [], products: [], recipes: {}, forecasts: [], pos: [], batches: [], houses: [], lastStockUpdate: null }
+    : {
+        ...full,
+        // Stock quantities feed the stock, requests and production screens; without any of them they stay hidden.
+        ingredients: seesStock ? full.ingredients : full.ingredients.map((i) => ({ ...i, inHand: 0, pipeline: 0 })),
+        lastStockUpdate: seesStock ? full.lastStockUpdate : null,
+        pos: p.viewOrders ? full.pos : [],
+        forecasts: p.viewPlan ? full.forecasts : [],
+        batches: p.viewPlan ? full.batches : [],
+        // Admins see every house and who is in it; everyone else only the houses they work in.
+        houses: admin ? full.houses : full.houses.filter((h) => h.memberIds.includes(actor.userId)).map((h) => ({ ...h, memberIds: [] })),
+      };
   // The logo itself is fetched separately (it can be tens of KB); the version keeps caches fresh.
   const logoUrl = org.logoUpdatedAt ? `/api/org-logo?v=${org.logoUpdatedAt.getTime()}` : null;
   return {
     data,
-    me: { userId: actor.userId, org: { id: org.id, name: org.name, logoUrl }, isOwner: actor.isOwner, role: actor.role, roleId: actor.roleId, perms: actor.perms, demo: demoMode(), sampleData: sampleDataEnabled() },
+    me: {
+      userId: actor.userId,
+      org: { id: org.id, name: org.name, logoUrl },
+      isOwner: actor.isOwner,
+      isAdmin: admin,
+      role: actor.role,
+      roleId: actor.roleId,
+      perms: actor.perms,
+      houseId: actor.houseId,
+      houseless: actor.houseless,
+      demo: demoMode(),
+      sampleData: sampleDataEnabled(),
+    },
   };
 }

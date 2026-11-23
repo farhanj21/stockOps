@@ -107,15 +107,12 @@ export const poSheets = (m: Model, pos: PurchaseOrder[]): ExportSheet[] => [{ na
 // ── Production ──────────────────────────────────────────────────────────────
 
 export function batchRows(m: Model, batches: Batch[]): Row[] {
-  const houses = m.data.houses ?? [];
   return batches.map((b) => {
     const x = batchMetrics(b);
     return {
       'Batch no.': b.batchNo,
       Date: b.date,
       Product: m.prodById[b.productId]?.name ?? '',
-      // Only organizations that use production houses get the column.
-      ...(houses.length ? { 'Production house': houses.find((h) => h.id === b.houseId)?.name ?? '' } : {}),
       'Planned kg': round(b.plannedKg),
       'Planned units': b.plannedUnits || '',
       'Kg made': round(b.actualKg),

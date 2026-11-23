@@ -7,6 +7,7 @@ import { Sheet } from '@/components/sheets/Sheet';
 import { tabOf, useCurrentUser, type Tab } from '@/lib/hooks';
 import { useModel } from '@/lib/model';
 import { plural } from '@/lib/format';
+import { HouseBar, NoHouse } from './HouseBar';
 import { BottomNav, MobileHeader } from './MobileChrome';
 import { SearchBox, SearchPopover } from './Search';
 import { Sidebar } from './Sidebar';
@@ -54,6 +55,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const tab = tabOf(pathname);
   const mainRef = useRef<HTMLElement>(null);
+  const { houseless } = useCurrentUser();
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
@@ -69,7 +71,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           {/* Keyed by route so each page enters with the page transition. */}
           <div className="page-wrap" key={pathname}>
             {tab === 'home' && <InstallBanner />}
-            {children}
+            <HouseBar />
+            {houseless ? <NoHouse /> : children}
           </div>
         </main>
         <BottomNav tab={tab} />

@@ -4,7 +4,7 @@ import * as t from '@/db/schema';
 import { createDemoOrganization } from '@/db/seed';
 import type { Role } from '@/lib/types';
 import { PERMS } from '@/lib/roles';
-import { resolveRole, type Actor } from '@/server/actor';
+import { isAdmin, resolveHouse, resolveRole, type Actor, type Scope } from '@/server/actor';
 
 export const PASSWORD = 'test-pass-123';
 
@@ -15,14 +15,22 @@ export async function freshDb() {
   return { db, close, orgId };
 }
 
-/** Acting user for a demo account username (areyes = owner/Admin, msilva = Warehouse, pnair = Production). */
-export async function actorFor(db: Db, username: string): Promise<Actor> {
+/** Everything of an organization that has no production houses. */
+export const plant = (organizationId: string): Scope => ({ organizationId, houseId: null });
+
+/**
+ * Acting user for a demo account username (areyes = owner/Admin, msilva = Warehouse, pnair = Production),
+ * working in `house` if they may use it, otherwise in their first production house (as a session does).
+ */
+export async function actorFor(db: Db, username: string, house?: string): Promise<Actor> {
   const [{ u, custom }] = await db
     .select({ u: t.users, custom: t.customRoles })
     .from(t.users)
     .leftJoin(t.customRoles, eq(t.users.customRoleId, t.customRoles.id))
     .where(eq(t.users.username, username));
-  return { userId: u.id, organizationId: u.organizationId, name: u.name, isOwner: u.isOwner, ...resolveRole(u.role, custom, u.permOverrides), sessionId: 'test' };
+  const role = resolveRole(u.role, custom, u.permOverrides);
+  const { houseId, houseless } = await resolveHouse(db, { userId: u.id, organizationId: u.organizationId, admin: isAdmin({ ...role, isOwner: u.isOwner }) }, house);
+  return { userId: u.id, organizationId: u.organizationId, name: u.name, isOwner: u.isOwner, ...role, sessionId: 'test', houseId, houseless };
 }
 
 export const as = (a: Actor, role: Role): Actor => ({ ...a, role, roleId: role, perms: PERMS[role] });

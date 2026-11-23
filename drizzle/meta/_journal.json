@@ -99,6 +99,13 @@
       "when": 1795345803497,
       "tag": "0013_production_houses_member_perms",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1795445678459,
+      "tag": "0014_house_isolation",
+      "breakpoints": true
     }
   ]
 }

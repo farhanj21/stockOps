@@ -6,7 +6,7 @@ import { changePassword } from '@/app/actions';
 import { Icon, type IconName } from '@/components/Icon';
 import { ThemeSwitch } from '@/components/ThemeSwitch';
 import { initialsOf } from '@/lib/format';
-import { useCurrentUser, useGo } from '@/lib/hooks';
+import { useCurrentUser, useGo, useHouses } from '@/lib/hooks';
 import { promptInstall, useInstallMode } from '@/lib/install';
 import { useStore } from '@/lib/store';
 import { confirmDialog, toast, useUI } from '@/lib/ui';
@@ -19,6 +19,7 @@ type Dialog = 'password' | 'install' | null;
  */
 export function AccountMenu({ variant }: { variant: 'sidebar' | 'header' }) {
   const { user, role, isOwner, org, sampleData } = useCurrentUser();
+  const house = useHouses().current;
   const signOut = useStore((s) => s.signOut);
   const replaceWithSample = useStore((s) => s.replaceWithSample);
   const setUI = useUI((s) => s.set);
@@ -68,7 +69,9 @@ export function AccountMenu({ variant }: { variant: 'sidebar' | 'header' }) {
       onClick: run(async () => {
         const ok = await confirmDialog({
           title: 'Load the sample plant?',
-          body: 'Every material, recipe, plan and purchase request is replaced with the sample chocolate plant. Team accounts stay.',
+          body: house
+            ? `Every material, recipe, plan and purchase request in ${house.name} is replaced with the sample chocolate plant. Other production houses and team accounts stay.`
+            : 'Every material, recipe, plan and purchase request is replaced with the sample chocolate plant. Team accounts stay.',
           confirmLabel: 'Replace my data',
           danger: true,
         });

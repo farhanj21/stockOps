@@ -1708,6 +1708,7 @@ input.input[readonly],
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
+  margin-bottom: 16px;
 }
 .house-bar .input {
   flex: 1 1 220px;

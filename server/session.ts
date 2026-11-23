@@ -4,7 +4,7 @@ import { and, eq, gt, lt } from 'drizzle-orm';
 import { cookies, headers } from 'next/headers';
 import type { Db } from '@/db';
 import * as t from '@/db/schema';
-import { resolveRole, type Actor } from './actor';
+import { isAdmin, resolveHouse, resolveRole, type Actor } from './actor';
 
 export const SESSION_COOKIE = 'stockops_session';
 const MAX_AGE_S = 60 * 60 * 24 * 30;
@@ -29,13 +29,16 @@ export async function getActor(db: Db): Promise<Actor | null> {
   if (!token) return null;
   const sessionId = hashToken(token);
   const [row] = await db
-    .select({ userId: t.users.id, organizationId: t.users.organizationId, name: t.users.name, role: t.users.role, isOwner: t.users.isOwner, overrides: t.users.permOverrides, custom: t.customRoles })
+    .select({ userId: t.users.id, organizationId: t.users.organizationId, name: t.users.name, role: t.users.role, isOwner: t.users.isOwner, overrides: t.users.permOverrides, custom: t.customRoles, wantedHouse: t.sessions.houseId })
     .from(t.sessions)
     .innerJoin(t.users, eq(t.sessions.userId, t.users.id))
     .leftJoin(t.customRoles, eq(t.users.customRoleId, t.customRoles.id))
     .where(and(eq(t.sessions.id, sessionId), gt(t.sessions.expiresAt, new Date()), eq(t.users.active, true)));
   if (!row) return null;
-  return { userId: row.userId, organizationId: row.organizationId, name: row.name, isOwner: row.isOwner, ...resolveRole(row.role, row.custom, row.overrides), sessionId };
+  const role = resolveRole(row.role, row.custom, row.overrides);
+  // The house this device last chose, as long as the person may still work there.
+  const { houseId, houseless } = await resolveHouse(db, { userId: row.userId, organizationId: row.organizationId, admin: isAdmin({ ...role, isOwner: row.isOwner }) }, row.wantedHouse);
+  return { userId: row.userId, organizationId: row.organizationId, name: row.name, isOwner: row.isOwner, ...role, sessionId, houseId, houseless };
 }
 
 export async function destroySession(db: Db) {

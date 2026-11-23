@@ -1,8 +1,8 @@
 /**
  * Business rules for every change the app can make. Each function takes the database,
  * the acting user and validated input, enforces role permissions, keeps every read and
- * write inside the actor's organization, and throws AppError with a user-facing message
- * when a change isn't allowed.
+ * write inside the actor's organization and the production house they are working in, and
+ * throws AppError with a user-facing message when a change isn't allowed.
  */
 import { and, count, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { Db } from '@/db';
@@ -14,9 +14,9 @@ import { num, qu, round } from '@/lib/format';
 import { planImport, type ImportRow } from '@/lib/import-plan';
 import { buildModel } from '@/lib/mrp';
 import { batchFactor, normBatchNo, producedKg, scaledQty, totalUnits, unitWeightG } from '@/lib/production';
-import { isAdminRole, isBuiltInRole, overridesFrom, ROLES, type Perms } from '@/lib/roles';
+import { isAdminRole, isBuiltInRole, overridesFrom, ROLES, withImplied, type Perms } from '@/lib/roles';
 import type { MaterialKind, Role } from '@/lib/types';
-import { can, isAdmin, plantToday, requireAdmin, requirePerm, resolveRole, type Actor } from './actor';
+import { can, inHouse, isAdmin, plantToday, requireAdmin, requireHouse, requirePerm, resolveHouse, resolveRole, type Actor } from './actor';
 import { AppError, isUniqueViolation } from './errors';
 import { hashPassword, verifyPassword } from './password';
 import { loadData } from './snapshot';
@@ -32,7 +32,7 @@ async function lockIngredient(tx: Tx, actor: Actor, id: string): Promise<Ingredi
   const [row] = await tx
     .select()
     .from(t.ingredients)
-    .where(and(eq(t.ingredients.id, id), eq(t.ingredients.organizationId, actor.organizationId)))
+    .where(and(eq(t.ingredients.id, id), eq(t.ingredients.organizationId, actor.organizationId), inHouse(t.ingredients.houseId, actor)))
     .for('update');
   if (!row) throw new AppError('That material no longer exists.', 'not_found');
   return row;
@@ -42,7 +42,7 @@ async function ownProduct(db: Db | Tx, actor: Actor, id: string, lock = false) {
   const q = db
     .select()
     .from(t.products)
-    .where(and(eq(t.products.id, id), eq(t.products.organizationId, actor.organizationId)));
+    .where(and(eq(t.products.id, id), eq(t.products.organizationId, actor.organizationId), inHouse(t.products.houseId, actor)));
   const [p] = lock ? await q.for('update') : await q;
   if (!p) throw new AppError('That product no longer exists.', 'not_found');
   return p;
@@ -59,6 +59,7 @@ async function writeStock(tx: Tx, actor: Actor, ing: Ingredient, field: StockFie
     .where(eq(t.ingredients.id, ing.id));
   await tx.insert(t.stockMovements).values({
     organizationId: actor.organizationId,
+    houseId: ing.houseId,
     ingredientId: ing.id,
     field: field === 'inHand' ? 'in_hand' : 'pipeline',
     delta,
@@ -111,8 +112,17 @@ export async function createOrganization(
   return { userId, name: input.name.trim() };
 }
 
-export async function renameOrganization(db: Db, actor: Actor, name: string) {
+/**
+ * Roles, the organization's name and its logo are shared by every production house. Once the
+ * organization has houses only an Admin changes them; a house's own team manager doesn't.
+ */
+function requireOrgTeam(actor: Actor) {
   requirePerm(actor, 'team');
+  if (actor.houseId && !isAdmin(actor)) throw new AppError('Only an Admin can change roles or organization details.', 'forbidden');
+}
+
+export async function renameOrganization(db: Db, actor: Actor, name: string) {
+  requireOrgTeam(actor);
   await db.update(t.organizations).set({ name: name.trim() }).where(eq(t.organizations.id, actor.organizationId));
 }
 
@@ -122,7 +132,7 @@ const LOGO_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
 
 /** Set the organization's logo (a data: URL), or remove it with null. */
 export async function setOrganizationLogo(db: Db, actor: Actor, logo: string | null) {
-  requirePerm(actor, 'team');
+  requireOrgTeam(actor);
   if (logo !== null && (logo.length > MAX_LOGO_CHARS || !LOGO_RE.test(logo))) {
     throw new AppError('Use a PNG, JPG or WebP image under 300 KB.', 'invalid');
   }
@@ -132,13 +142,13 @@ export async function setOrganizationLogo(db: Db, actor: Actor, logo: string | n
     .where(eq(t.organizations.id, actor.organizationId));
 }
 
-/** Development (or demo mode): swap the organization's materials, recipes, plans and POs for the sample plant. */
+/** Development (or demo mode): swap the materials, recipes, plans and POs of the house being worked in for the sample plant. */
 export async function replaceWithSample(db: Db, actor: Actor) {
   if (!sampleDataEnabled()) throw new AppError('Sample data is turned off on this server.', 'forbidden');
   if (!actor.isOwner) throw new AppError('Only the organization owner can replace all data.', 'forbidden');
   await db.transaction(async (tx) => {
-    await clearContent(tx, actor.organizationId);
-    await insertSampleContent(tx, actor.organizationId, () => actor.userId);
+    await clearContent(tx, actor.organizationId, actor.houseId);
+    await insertSampleContent(tx, actor.organizationId, () => actor.userId, actor.houseId);
   });
 }
 
@@ -168,13 +178,35 @@ export async function changeOwnPassword(db: Db, actor: Actor, current: string, n
 
 // ── Team (Admins manage accounts) ───────────────────────────────────────────
 
+const GONE = 'That person is no longer on the team.';
+
+/**
+ * A person the actor may manage. An Admin manages everyone in the organization. Once there are
+ * production houses, anyone else with Team & roles manages only the people of the house they are
+ * working in, and never an Admin.
+ */
 async function ownMember(tx: Db | Tx, actor: Actor, userId: string) {
   const [u] = await tx
     .select()
     .from(t.users)
     .where(and(eq(t.users.id, userId), eq(t.users.organizationId, actor.organizationId), eq(t.users.active, true)));
-  if (!u) throw new AppError('That person is no longer on the team.', 'not_found');
+  if (!u) throw new AppError(GONE, 'not_found');
+  if (actor.houseId && !isAdmin(actor) && u.id !== actor.userId) {
+    if (u.isOwner || (u.role === 'Admin' && !u.customRoleId)) throw new AppError(GONE, 'not_found');
+    const [m] = await tx
+      .select({ userId: t.productionHouseMembers.userId })
+      .from(t.productionHouseMembers)
+      .where(and(eq(t.productionHouseMembers.houseId, actor.houseId), eq(t.productionHouseMembers.userId, userId)));
+    if (!m) throw new AppError(GONE, 'not_found');
+  }
   return u;
+}
+
+/** Admins work in every production house, so only an Admin can make someone else one. */
+function assertMayGiveRole(actor: Actor, role: { role: Role; customRoleId: string | null }) {
+  if (actor.houseId && !isAdmin(actor) && role.role === 'Admin' && !role.customRoleId) {
+    throw new AppError('Only an Admin can give someone the Admin role.', 'forbidden');
+  }
 }
 
 /**
@@ -191,23 +223,40 @@ async function roleColumns(tx: Db | Tx, actor: Actor, roleId: string): Promise<{
   return { role: 'Production', customRoleId: r.id, name: r.name };
 }
 
-export async function createMember(db: Db, actor: Actor, input: { name: string; username: string; email: string | null; roleId: string; password: string }) {
+/**
+ * Create an account. In an organization with production houses the person starts in the houses an
+ * Admin picks (`houseIds`); when someone who isn't an Admin adds them, or no house is picked, they
+ * start in the house the creator is working in. Admins aren't added to houses: they work in all of them.
+ */
+export async function createMember(db: Db, actor: Actor, input: { name: string; username: string; email: string | null; roleId: string; password: string; houseIds?: string[] }) {
   requirePerm(actor, 'team');
   const role = await roleColumns(db, actor, input.roleId);
+  assertMayGiveRole(actor, role);
   const username = input.username.trim().toLowerCase();
   const email = input.email?.trim().toLowerCase() || null;
   await assertLoginFree(db, username, email);
+  const makesAdmin = role.role === 'Admin' && !role.customRoleId;
+  let houseIds: string[] = [];
+  if (actor.houseId && !makesAdmin) {
+    houseIds = isAdmin(actor) && input.houseIds ? [...new Set(input.houseIds)] : [actor.houseId];
+    for (const id of houseIds) await ownHouse(db, actor, id);
+  }
+  const id = newId('usr');
+  const passwordHash = await hashPassword(input.password);
   try {
-    await db.insert(t.users).values({
-      id: newId('usr'),
-      organizationId: actor.organizationId,
-      name: input.name.trim(),
-      username,
-      email,
-      passwordHash: await hashPassword(input.password),
-      role: role.role,
-      customRoleId: role.customRoleId,
-      createdBy: actor.userId,
+    await db.transaction(async (tx) => {
+      await tx.insert(t.users).values({
+        id,
+        organizationId: actor.organizationId,
+        name: input.name.trim(),
+        username,
+        email,
+        passwordHash,
+        role: role.role,
+        customRoleId: role.customRoleId,
+        createdBy: actor.userId,
+      });
+      if (houseIds.length) await tx.insert(t.productionHouseMembers).values(houseIds.map((houseId) => ({ houseId, userId: id })));
     });
   } catch (e) {
     if (isUniqueViolation(e)) await assertLoginFree(db, username, email);
@@ -223,6 +272,7 @@ export async function setMemberRole(db: Db, actor: Actor, userId: string, roleId
     if (u.isOwner && roleId !== 'Admin') throw new AppError('The organization owner is always an Admin.', 'conflict');
     if (u.id === actor.userId && roleId !== actor.roleId) throw new AppError("You can't change your own role. Ask another Admin.", 'conflict');
     const cols = await roleColumns(tx, actor, roleId);
+    assertMayGiveRole(actor, cols);
     // Their open sessions pick the new role up on their next request. A new role starts clean:
     // permissions changed for this person under the old role are dropped.
     await tx.update(t.users).set({ role: cols.role, customRoleId: cols.customRoleId, permOverrides: {} }).where(eq(t.users.id, userId));
@@ -249,6 +299,8 @@ export async function setMemberPerms(db: Db, actor: Actor, userId: string, perms
 }
 
 // ── Production houses (Admin / owner set them up and choose who works in each) ─
+// Every house is independent: its own materials, warehouse stock, recipes, purchase requests,
+// plans and batches. People see and change only the house they are working in.
 
 function requireHouseAdmin(actor: Actor) {
   if (!isAdmin(actor)) throw new AppError('Only an Admin can set up production houses.', 'forbidden');
@@ -292,19 +344,40 @@ async function writeHouseMembers(tx: Tx, actor: Actor, houseId: string, userIds:
   if (ids.length) await tx.insert(t.productionHouseMembers).values(ids.map((userId) => ({ houseId, userId })));
 }
 
+/** Every table whose rows belong to a production house. */
+const HOUSE_TABLES = [t.ingredients, t.products, t.purchaseOrders, t.stockMovements, t.forecasts, t.productionBatches] as const;
+
+/** Move everything of one house (or, from null, everything the organization had before it used houses) to another. */
+async function moveHouseContent(tx: Tx, organizationId: string, from: string | null, to: string | null) {
+  for (const table of HOUSE_TABLES) {
+    await tx
+      .update(table)
+      .set({ houseId: to })
+      .where(and(eq(table.organizationId, organizationId), from ? eq(table.houseId, from) : isNull(table.houseId)));
+  }
+}
+
+/**
+ * Create a house. The organization's first house takes over everything it already had (materials,
+ * stock, recipes, requests, plans, batches); every later house starts empty.
+ */
 export async function createHouse(db: Db, actor: Actor, input: { name: string; memberIds: string[] }) {
   requireHouseAdmin(actor);
   const name = input.name.trim();
   const id = newId('house');
-  await db.transaction(async (tx) => {
+  const first = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'house:' + actor.organizationId}))`);
     await assertHouseNameFree(tx, actor, name);
+    const [{ n }] = await tx.select({ n: count() }).from(t.productionHouses).where(eq(t.productionHouses.organizationId, actor.organizationId));
     await tx.insert(t.productionHouses).values({ id, organizationId: actor.organizationId, name });
     await writeHouseMembers(tx, actor, id, input.memberIds);
+    if (n === 0) await moveHouseContent(tx, actor.organizationId, null, id);
+    return n === 0;
   });
-  return { id, name };
+  return { id, name, first };
 }
 
-/** Rename a house and set exactly who may plan and log batches in it. */
+/** Rename a house and set exactly who works in it. */
 export async function updateHouse(db: Db, actor: Actor, id: string, input: { name: string; memberIds: string[] }) {
   requireHouseAdmin(actor);
   const name = input.name.trim();
@@ -317,44 +390,37 @@ export async function updateHouse(db: Db, actor: Actor, id: string, input: { nam
   return { name };
 }
 
-/** Delete a house. Its plans and batch records stay on record, no longer tied to a house. */
+/**
+ * Delete a house together with everything in it: its materials, stock, recipes, purchase requests,
+ * plans and batch records. The exception is the organization's last house: deleting it only goes
+ * back to working as one plant, and everything it held is kept.
+ */
 export async function deleteHouse(db: Db, actor: Actor, id: string) {
   requireHouseAdmin(actor);
-  const h = await ownHouse(db, actor, id);
-  await db.delete(t.productionHouses).where(eq(t.productionHouses.id, h.id));
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'house:' + actor.organizationId}))`);
+    const h = await ownHouse(tx, actor, id);
+    const [{ n }] = await tx.select({ n: count() }).from(t.productionHouses).where(eq(t.productionHouses.organizationId, actor.organizationId));
+    const kept = n === 1;
+    if (kept) await moveHouseContent(tx, actor.organizationId, h.id, null);
+    else await clearContent(tx, actor.organizationId, h.id);
+    await tx.delete(t.productionHouses).where(eq(t.productionHouses.id, h.id));
+    return { name: h.name, kept };
+  });
+}
+
+/** Work in another production house on this device. Only houses the person may use. */
+export async function switchHouse(db: Db, actor: Actor, houseId: string) {
+  const { houses } = await resolveHouse(db, { userId: actor.userId, organizationId: actor.organizationId, admin: isAdmin(actor) });
+  const h = houses.find((x) => x.id === houseId);
+  if (!h) throw new AppError('That production house no longer exists.', 'not_found');
+  await db.update(t.sessions).set({ houseId: h.id }).where(eq(t.sessions.id, actor.sessionId));
   return { name: h.name };
-}
-
-/** Changing a plan or batch that belongs to a house needs access to that house. */
-async function assertHouseAccess(tx: Db | Tx, actor: Actor, houseId: string | null, name?: string) {
-  if (!houseId || isAdmin(actor)) return;
-  const [m] = await tx
-    .select({ userId: t.productionHouseMembers.userId })
-    .from(t.productionHouseMembers)
-    .where(and(eq(t.productionHouseMembers.houseId, houseId), eq(t.productionHouseMembers.userId, actor.userId)));
-  if (m) return;
-  const label = name ?? (await tx.select({ name: t.productionHouses.name }).from(t.productionHouses).where(eq(t.productionHouses.id, houseId)))[0]?.name ?? 'that production house';
-  throw new AppError(`You don't have access to ${label}. Ask an Admin to add you.`, 'forbidden');
-}
-
-/**
- * The house a new plan or batch goes to. Organizations without houses work as one plant (null).
- * Once houses exist every plan and batch names one, and only its members (or an Admin) may use it.
- */
-async function houseForWrite(tx: Db | Tx, actor: Actor, houseId: string | null | undefined): Promise<string | null> {
-  if (!houseId) {
-    const [any] = await tx.select({ id: t.productionHouses.id }).from(t.productionHouses).where(eq(t.productionHouses.organizationId, actor.organizationId)).limit(1);
-    if (any) throw new AppError('Choose a production house.', 'invalid', { houseId: 'Choose a production house.' });
-    return null;
-  }
-  const h = await ownHouse(tx, actor, houseId);
-  await assertHouseAccess(tx, actor, h.id, h.name);
-  return h.id;
 }
 
 // ── Custom roles ────────────────────────────────────────────────────────────
 
-const permColumns = (p: Perms) => ({ canStock: p.stock, canReceive: p.receive, canRequest: p.request, canPlan: p.plan, canSetup: p.setup, canTeam: p.team, canCosts: p.costs, canCalc: p.calc });
+const permColumns = (p: Perms) => ({ canViewStock: p.viewStock, canViewOrders: p.viewOrders, canViewPlan: p.viewPlan, canStock: p.stock, canReceive: p.receive, canRequest: p.request, canPlan: p.plan, canSetup: p.setup, canTeam: p.team, canCosts: p.costs, canCalc: p.calc });
 
 /** Role names are unique per organization (ignoring case) and can't reuse a built-in name. */
 async function assertRoleNameFree(tx: Db | Tx, actor: Actor, name: string, exceptId?: string) {
@@ -383,18 +449,19 @@ async function ownRole(tx: Db | Tx, actor: Actor, roleId: string) {
 }
 
 export async function createRole(db: Db, actor: Actor, input: { name: string; perms: Perms }) {
-  requirePerm(actor, 'team');
+  requireOrgTeam(actor);
+  const perms = withImplied(input.perms);
   const name = input.name.trim();
   const id = newId('role');
   await db.transaction(async (tx) => {
     await assertRoleNameFree(tx, actor, name);
-    await tx.insert(t.customRoles).values({ id, organizationId: actor.organizationId, name, ...permColumns(input.perms) });
+    await tx.insert(t.customRoles).values({ id, organizationId: actor.organizationId, name, ...permColumns(perms) });
   });
   return { id, name };
 }
 
 export async function updateRole(db: Db, actor: Actor, roleId: string, input: { name: string; perms: Perms }) {
-  requirePerm(actor, 'team');
+  requireOrgTeam(actor);
   const name = input.name.trim();
   await db.transaction(async (tx) => {
     await ownRole(tx, actor, roleId);
@@ -403,14 +470,14 @@ export async function updateRole(db: Db, actor: Actor, roleId: string, input: { 
     if (roleId === actor.roleId && !input.perms.team) {
       throw new AppError('You have this role, so it has to keep Team & roles. Ask another Admin to change it.', 'conflict');
     }
-    await tx.update(t.customRoles).set({ name, ...permColumns(input.perms) }).where(eq(t.customRoles.id, roleId));
+    await tx.update(t.customRoles).set({ name, ...permColumns(withImplied(input.perms)) }).where(eq(t.customRoles.id, roleId));
   });
   return { name };
 }
 
 /** Only roles nobody has can be deleted, so no one is left without a role. */
 export async function deleteRole(db: Db, actor: Actor, roleId: string) {
-  requirePerm(actor, 'team');
+  requireOrgTeam(actor);
   return db.transaction(async (tx) => {
     const r = await ownRole(tx, actor, roleId);
     const [{ n }] = await tx
@@ -508,10 +575,10 @@ export async function addMaterial(db: Db, actor: Actor, input: MaterialInput) {
   const [{ max }] = await db
     .select({ max: sql<number>`coalesce(max(${t.ingredients.position}), -1)` })
     .from(t.ingredients)
-    .where(eq(t.ingredients.organizationId, actor.organizationId));
+    .where(and(eq(t.ingredients.organizationId, actor.organizationId), inHouse(t.ingredients.houseId, actor)));
   const id = newId('ing');
   try {
-    await db.insert(t.ingredients).values({ id, organizationId: actor.organizationId, ...input, name: input.name.trim(), position: Number(max) + 1 });
+    await db.insert(t.ingredients).values({ id, organizationId: actor.organizationId, houseId: actor.houseId, ...input, name: input.name.trim(), position: Number(max) + 1 });
   } catch (e) {
     if (isUniqueViolation(e)) throw new AppError('A material with that name already exists.', 'conflict', { name: 'Already exists.' });
     throw e;
@@ -529,7 +596,7 @@ export async function updateMaterial(db: Db, actor: Actor, id: string, patch: Ma
     const res = await db
       .update(t.ingredients)
       .set({ ...clean, updatedAt: new Date() })
-      .where(and(eq(t.ingredients.id, id), eq(t.ingredients.organizationId, actor.organizationId)))
+      .where(and(eq(t.ingredients.id, id), eq(t.ingredients.organizationId, actor.organizationId), inHouse(t.ingredients.houseId, actor)))
       .returning({ id: t.ingredients.id });
     if (!res.length) throw new AppError('That material no longer exists.', 'not_found');
   } catch (e) {
@@ -558,7 +625,11 @@ export async function applyImport(db: Db, actor: Actor, rows: ImportRow[], fileN
   requirePerm(actor, 'stock');
   const canSetup = can(actor, 'setup');
   return db.transaction(async (tx) => {
-    const current = await tx.select().from(t.ingredients).where(eq(t.ingredients.organizationId, actor.organizationId)).for('update');
+    const current = await tx
+      .select()
+      .from(t.ingredients)
+      .where(and(eq(t.ingredients.organizationId, actor.organizationId), inHouse(t.ingredients.houseId, actor)))
+      .for('update');
     const plan = planImport(
       rows,
       current.map((i) => ({ ...i })),
@@ -591,6 +662,7 @@ export async function applyImport(db: Db, actor: Actor, rows: ImportRow[], fileN
       await tx.insert(t.ingredients).values({
         id,
         organizationId: actor.organizationId,
+        houseId: actor.houseId,
         name: a.name,
         unit: a.unit,
         kind: a.kind,
@@ -635,7 +707,7 @@ export async function revertImport(db: Db, actor: Actor, undo: ImportUndo) {
       const owned = await tx
         .select({ id: t.ingredients.id })
         .from(t.ingredients)
-        .where(and(inArray(t.ingredients.id, undo.remove), eq(t.ingredients.organizationId, actor.organizationId)));
+        .where(and(inArray(t.ingredients.id, undo.remove), eq(t.ingredients.organizationId, actor.organizationId), inHouse(t.ingredients.houseId, actor)));
       const ids = owned.map((r) => r.id);
       if (!ids.length) return;
       const [inRecipe] = await tx.select({ id: t.recipeLines.ingredientId }).from(t.recipeLines).where(inArray(t.recipeLines.ingredientId, ids)).limit(1);
@@ -655,12 +727,13 @@ export async function addProduct(db: Db, actor: Actor, input: { name: string; ba
   const [{ max }] = await db
     .select({ max: sql<number>`coalesce(max(${t.products.position}), -1)` })
     .from(t.products)
-    .where(eq(t.products.organizationId, actor.organizationId));
+    .where(and(eq(t.products.organizationId, actor.organizationId), inHouse(t.products.houseId, actor)));
   const id = newId('prd');
   try {
     await db.insert(t.products).values({
       id,
       organizationId: actor.organizationId,
+      houseId: actor.houseId,
       name: input.name.trim(),
       batchKg: round(input.batchKg),
       unitsPerBatch: input.upb,
@@ -739,7 +812,7 @@ export async function setProductCounts(db: Db, actor: Actor, productId: string, 
   const res = await db
     .update(t.products)
     .set(field === 'upb' ? { unitsPerBatch: value } : { unitsPerCase: value })
-    .where(and(eq(t.products.id, productId), eq(t.products.organizationId, actor.organizationId)))
+    .where(and(eq(t.products.id, productId), eq(t.products.organizationId, actor.organizationId), inHouse(t.products.houseId, actor)))
     .returning({ id: t.products.id });
   if (!res.length) throw new AppError('That product no longer exists.', 'not_found');
 }
@@ -751,7 +824,7 @@ export async function setUnitWeight(db: Db, actor: Actor, productId: string, gra
   const res = await db
     .update(t.products)
     .set({ unitWeightG: grams && grams > 0 ? round(grams) : null })
-    .where(and(eq(t.products.id, productId), eq(t.products.organizationId, actor.organizationId)))
+    .where(and(eq(t.products.id, productId), eq(t.products.organizationId, actor.organizationId), inHouse(t.products.houseId, actor)))
     .returning({ id: t.products.id });
   if (!res.length) throw new AppError('That product no longer exists.', 'not_found');
 }
@@ -783,22 +856,21 @@ async function ownForecast(tx: Db | Tx, actor: Actor, id: string, lock = false) 
   const q = tx
     .select()
     .from(t.forecasts)
-    .where(and(eq(t.forecasts.id, id), eq(t.forecasts.organizationId, actor.organizationId)));
+    .where(and(eq(t.forecasts.id, id), eq(t.forecasts.organizationId, actor.organizationId), inHouse(t.forecasts.houseId, actor)));
   const [f] = lock ? await q.for('update') : await q;
   return f;
 }
 
-export async function addForecast(db: Db, actor: Actor, input: { productId: string; batches: number; date: string; customUnits?: number | null; houseId?: string | null }) {
+export async function addForecast(db: Db, actor: Actor, input: { productId: string; batches: number; date: string; customUnits?: number | null }) {
   requirePerm(actor, 'plan');
   const p = await ownProduct(db, actor, input.productId);
-  const houseId = await houseForWrite(db, actor, input.houseId);
   if (input.customUnits && !(p.unitsPerBatch > 0)) throw new AppError(`Set units per batch for ${p.name} in Setup before planning a custom quantity.`, 'conflict');
   const id = newId('fc');
   await db.insert(t.forecasts).values({
     id,
     organizationId: actor.organizationId,
     productId: input.productId,
-    houseId,
+    houseId: actor.houseId,
     batches: input.batches,
     customUnits: input.customUnits || null,
     targetDate: input.date,
@@ -809,22 +881,20 @@ export async function addForecast(db: Db, actor: Actor, input: { productId: stri
 
 export async function removeForecast(db: Db, actor: Actor, id: string) {
   requirePerm(actor, 'plan');
-  await assertHouseAccess(db, actor, (await ownForecast(db, actor, id))?.houseId ?? null);
   const res = await db
     .update(t.forecasts)
     .set({ deletedAt: new Date() })
-    .where(and(eq(t.forecasts.id, id), eq(t.forecasts.organizationId, actor.organizationId), isNull(t.forecasts.deletedAt)))
+    .where(and(eq(t.forecasts.id, id), eq(t.forecasts.organizationId, actor.organizationId), inHouse(t.forecasts.houseId, actor), isNull(t.forecasts.deletedAt)))
     .returning({ id: t.forecasts.id });
   if (!res.length) throw new AppError('That plan was already removed.', 'conflict');
 }
 
 export async function restoreForecast(db: Db, actor: Actor, id: string) {
   requirePerm(actor, 'plan');
-  await assertHouseAccess(db, actor, (await ownForecast(db, actor, id))?.houseId ?? null);
   await db
     .update(t.forecasts)
     .set({ deletedAt: null })
-    .where(and(eq(t.forecasts.id, id), eq(t.forecasts.organizationId, actor.organizationId)));
+    .where(and(eq(t.forecasts.id, id), eq(t.forecasts.organizationId, actor.organizationId), inHouse(t.forecasts.houseId, actor)));
 }
 
 export interface BatchInput {
@@ -857,6 +927,7 @@ async function assertBatchNoFree(tx: Db | Tx, actor: Actor, batchNo: string, exc
     .where(
       and(
         eq(t.productionBatches.organizationId, actor.organizationId),
+        inHouse(t.productionBatches.houseId, actor),
         eq(t.productionBatches.batchNo, batchNo),
         ...(exceptId ? [ne(t.productionBatches.id, exceptId)] : []),
       ),
@@ -873,7 +944,7 @@ async function assertBatchNoFree(tx: Db | Tx, actor: Actor, batchNo: string, exc
  * units: ingredients pro rata, packaging rounded up to whole pieces; the planned kg / units the
  * batch is measured against for wastage scale the same way.
  */
-export async function logBatch(db: Db, actor: Actor, input: BatchInput & { productId: string; forecastId?: string | null; customUnits?: number | null; houseId?: string | null }) {
+export async function logBatch(db: Db, actor: Actor, input: BatchInput & { productId: string; forecastId?: string | null; customUnits?: number | null }) {
   requirePerm(actor, 'plan');
   checkBatchDate(input);
   const batchNo = normBatchNo(input.batchNo);
@@ -886,16 +957,12 @@ export async function logBatch(db: Db, actor: Actor, input: BatchInput & { produ
       const unitG = unitWeightG(p.batchKg, p.unitsPerBatch, p.unitWeightG ?? 0);
       const out = batchOutput(input, { plannedUnits, upc: p.unitsPerCase, unitG });
       await assertBatchNoFree(tx, actor, batchNo);
-      // A batch made from a plan belongs to the plan's house.
-      let wantedHouse = input.houseId;
       if (input.forecastId) {
         const f = await ownForecast(tx, actor, input.forecastId, true);
         if (!f || f.deletedAt || f.batches <= 0) throw new AppError('That plan has no batches left to run.', 'conflict');
         if (f.productId !== p.id) throw new AppError("That plan is for a different product.");
-        if (f.houseId) wantedHouse = f.houseId;
         await tx.update(t.forecasts).set({ batches: f.batches - 1 }).where(eq(t.forecasts.id, f.id));
       }
-      const houseId = await houseForWrite(tx, actor, wantedHouse);
       const batchId = newId('bat');
       const used: { batchId: string; ingredientId: string; qty: number }[] = [];
       const lines = await tx.select().from(t.recipeLines).where(eq(t.recipeLines.productId, p.id));
@@ -916,7 +983,7 @@ export async function logBatch(db: Db, actor: Actor, input: BatchInput & { produ
       }
       await tx.insert(t.productionBatches).values({
         id: batchId,
-        houseId,
+        houseId: actor.houseId,
         organizationId: actor.organizationId,
         batchNo,
         producedOn: input.date,
@@ -950,10 +1017,9 @@ export async function updateBatch(db: Db, actor: Actor, id: string, input: Batch
       const [b] = await tx
         .select()
         .from(t.productionBatches)
-        .where(and(eq(t.productionBatches.id, id), eq(t.productionBatches.organizationId, actor.organizationId)))
+        .where(and(eq(t.productionBatches.id, id), eq(t.productionBatches.organizationId, actor.organizationId), inHouse(t.productionBatches.houseId, actor)))
         .for('update');
       if (!b) throw new AppError('That batch no longer exists.', 'not_found');
-      await assertHouseAccess(tx, actor, b.houseId);
       await assertBatchNoFree(tx, actor, batchNo, id);
       // Very old records didn't keep the recipe's units; fall back to the product's current figures.
       const spec =
@@ -992,11 +1058,12 @@ export interface BatchReturn {
  */
 export async function deleteBatch(db: Db, actor: Actor, id: string): Promise<{ batchNo: string; returned: BatchReturn[] }> {
   if (!isAdminRole(actor.roleId)) throw new AppError('Only an Admin can delete a batch record.', 'forbidden');
+  requireHouse(actor);
   return db.transaction(async (tx) => {
     const [b] = await tx
       .select({ id: t.productionBatches.id, batchNo: t.productionBatches.batchNo })
       .from(t.productionBatches)
-      .where(and(eq(t.productionBatches.id, id), eq(t.productionBatches.organizationId, actor.organizationId)))
+      .where(and(eq(t.productionBatches.id, id), eq(t.productionBatches.organizationId, actor.organizationId), inHouse(t.productionBatches.houseId, actor)))
       .for('update');
     if (!b) throw new AppError('That batch no longer exists.', 'not_found');
     const used = await tx.select().from(t.productionBatchMaterials).where(eq(t.productionBatchMaterials.batchId, b.id));
@@ -1038,7 +1105,7 @@ export async function createPO(db: Db, actor: Actor, input: PoLineInput[]) {
     try {
       return await db.transaction(async (tx) => {
         await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'po:' + actor.organizationId}))`);
-        const m = buildModel(await loadData(tx as unknown as Db, actor.organizationId, { all: false }));
+        const m = buildModel(await loadData(tx as unknown as Db, actor, { show: 'self' }));
         const code = m.nextPoId;
         const id = newId('po');
         const rows: { ing: Ingredient; packs: number; qty: number }[] = [];
@@ -1047,7 +1114,7 @@ export async function createPO(db: Db, actor: Actor, input: PoLineInput[]) {
           if (ing.kind === 'utility') throw new AppError(`${ing.name} is a utility and isn't requested.`);
           rows.push({ ing, packs, qty: round(packs * ing.pack) });
         }
-        await tx.insert(t.purchaseOrders).values({ id, organizationId: actor.organizationId, code, status: 'Open', placedOn: plantToday(), createdBy: actor.userId });
+        await tx.insert(t.purchaseOrders).values({ id, organizationId: actor.organizationId, houseId: actor.houseId, code, status: 'Open', placedOn: plantToday(), createdBy: actor.userId });
         await tx.insert(t.poLines).values(rows.map((r, position) => ({ poId: id, ingredientId: r.ing.id, packs: r.packs, qty: r.qty, position })));
         for (const r of rows) await writeStock(tx, actor, r.ing, 'pipeline', r.ing.pipeline + r.qty, 'po_created', code);
         // Remember the number so it's never handed out again, even if this request is deleted.
@@ -1071,7 +1138,7 @@ export async function createPO(db: Db, actor: Actor, input: PoLineInput[]) {
  */
 export async function generatePO(db: Db, actor: Actor, excluded: string[]) {
   requirePerm(actor, 'request');
-  const m = buildModel(await loadData(db, actor.organizationId, { all: false }));
+  const m = buildModel(await loadData(db, actor, { show: 'self' }));
   const lines = m.suggestions.filter((s) => !excluded.includes(s.i.id));
   if (!lines.length) throw new AppError('Nothing to request — stock covers every plan and par level.', 'conflict');
   return createPO(
@@ -1085,7 +1152,7 @@ async function lockOpenRequest(tx: Tx, actor: Actor, code: string) {
   const [po] = await tx
     .select()
     .from(t.purchaseOrders)
-    .where(and(eq(t.purchaseOrders.code, code), eq(t.purchaseOrders.organizationId, actor.organizationId)))
+    .where(and(eq(t.purchaseOrders.code, code), eq(t.purchaseOrders.organizationId, actor.organizationId), inHouse(t.purchaseOrders.houseId, actor)))
     .for('update');
   if (!po) throw new AppError('That purchase request no longer exists.', 'not_found');
   if (po.status !== 'Open') throw new AppError(`${code} is already closed.`, 'conflict');
@@ -1157,11 +1224,12 @@ export async function receivePO(db: Db, actor: Actor, code: string) {
  */
 export async function deletePO(db: Db, actor: Actor, code: string) {
   if (!isAdminRole(actor.roleId)) throw new AppError('Only an Admin can delete a purchase request.', 'forbidden');
+  requireHouse(actor);
   await db.transaction(async (tx) => {
     const [po] = await tx
       .select()
       .from(t.purchaseOrders)
-      .where(and(eq(t.purchaseOrders.code, code), eq(t.purchaseOrders.organizationId, actor.organizationId)))
+      .where(and(eq(t.purchaseOrders.code, code), eq(t.purchaseOrders.organizationId, actor.organizationId), inHouse(t.purchaseOrders.houseId, actor)))
       .for('update');
     if (!po) throw new AppError('That purchase request no longer exists.', 'not_found');
     if (po.status === 'Open') {

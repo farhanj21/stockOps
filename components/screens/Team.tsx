@@ -6,16 +6,30 @@ import { FormField } from '@/components/FormField';
 import { Icon } from '@/components/Icon';
 import { Logo } from '@/components/Logo';
 import { initialsOf } from '@/lib/format';
-import { useCurrentUser } from '@/lib/hooks';
+import { useCurrentUser, useHouses } from '@/lib/hooks';
 import { generatePassword } from '@/lib/password-gen';
-import { applyOverrides, isAdminRole, NO_PERMS, PERM_INFO, PERM_KEYS, roleSummary, type Perms } from '@/lib/roles';
+import { applyOverrides, impliedOn, isAdminRole, NO_PERMS, PERM_INFO, PERM_KEYS, roleSummary, withImplied, type Perms } from '@/lib/roles';
 import { useStore } from '@/lib/store';
 import type { ProductionHouse, RoleDef, User } from '@/lib/types';
 import { confirmDialog, toast } from '@/lib/ui';
 
-/** Admins create and manage every account in the organization. */
+/** Switch one permission. A view permission that a change permission already includes stays on. */
+const togglePerm = (p: Perms, k: keyof Perms): Perms => (impliedOn(p, k) ? p : withImplied({ ...p, [k]: !p[k] }));
+
+/** Roles, the organization's name and logo belong to the whole organization: with production houses, only Admins change them. */
+function useOrgWide() {
+  const { isAdmin } = useCurrentUser();
+  const { enabled } = useHouses();
+  return isAdmin || !enabled;
+}
+
+/**
+ * Admins create and manage every account in the organization and decide who works in which
+ * production house. Someone else with Team & roles manages the people of their own house.
+ */
 export function Team() {
   const users = useStore((s) => s.data.users);
+  const orgWide = useOrgWide();
   const [adding, setAdding] = useState(users.length <= 1);
   const [created, setCreated] = useState<{ name: string; username: string; password: string } | null>(null);
 
@@ -61,7 +75,7 @@ export function Team() {
         </div>
 
         <div className="col min0" style={{ gap: 22 }}>
-          <Organization />
+          {orgWide && <Organization />}
           <ProductionHouses />
           <Roles />
         </div>
@@ -79,7 +93,9 @@ function Roles() {
   const send = useStore((s) => s.send);
   const [editing, setEditing] = useState<string | 'new' | null>(null);
   const people = (id: string) => users.filter((u) => u.roleId === id).length;
-  const custom = roles.filter((r) => !r.builtIn);
+  // With production houses, roles are shared by every house, so only an Admin edits them.
+  const orgWide = useOrgWide();
+  const custom = orgWide ? roles.filter((r) => !r.builtIn) : [];
 
   async function remove(r: RoleDef) {
     const ok = await confirmDialog({
@@ -99,7 +115,7 @@ function Roles() {
         <h2 className="eyebrow" style={{ margin: 0 }}>
           Roles
         </h2>
-        {editing !== 'new' && (
+        {orgWide && editing !== 'new' && (
           <button type="button" className="btn-link" style={{ fontSize: 13 }} onClick={() => setEditing('new')}>
             <Icon name="plus" size={14} stroke={2.2} />
             New role
@@ -113,8 +129,8 @@ function Roles() {
       )}
       <RoleMatrix roles={roles} />
       <div className="role-note">
-        Everyone can also view every screen and export to Excel. Only an Admin can delete batch records or purchase requests. To give or take away a permission for one person only, use
-        Permissions under their name.
+        The three View permissions decide which screens a person sees: stock position, purchase requests and production. Being able to change something always includes seeing it. Only an
+        Admin can delete batch records or purchase requests. To give or take away a permission for one person only, use Permissions under their name.
       </div>
 
       {custom.length > 0 && (
@@ -165,9 +181,9 @@ function RoleMatrix({ roles }: { roles: RoleDef[] }) {
   const cols = { gridTemplateColumns: `minmax(150px, 1fr) repeat(${roles.length}, 60px)` };
   return (
     <div className="card flat role-matrix" style={{ fontSize: 13 }}>
-      <div role="table" aria-label="What each role can change" style={{ minWidth: 150 + roles.length * 66 }}>
+      <div role="table" aria-label="What each role can see and change" style={{ minWidth: 150 + roles.length * 66 }}>
         <div className="matrix-row matrix-head" role="row" style={cols}>
-          <span role="columnheader">Can change</span>
+          <span role="columnheader">Permission</span>
           {roles.map((r) => (
             <span key={r.id} role="columnheader" className="matrix-col" title={r.name}>
               {SHORT[r.id] ?? r.name}
@@ -232,7 +248,7 @@ function RoleForm({ role, onDone }: { role?: RoleDef; onDone: () => void }) {
         />
       </FormField>
       <div>
-        <div className="field-label">What this role can change</div>
+        <div className="field-label">What this role can see and change</div>
         <div className="col" style={{ gap: 6 }}>
           {PERM_KEYS.map((k) => (
             <button
@@ -240,8 +256,10 @@ function RoleForm({ role, onDone }: { role?: RoleDef; onDone: () => void }) {
               type="button"
               role="checkbox"
               aria-checked={perms[k]}
+              aria-disabled={impliedOn(perms, k)}
+              title={impliedOn(perms, k) ? 'Included with a permission to change it' : undefined}
               className="perm-toggle"
-              onClick={() => setPerms((p) => ({ ...p, [k]: !p[k] }))}
+              onClick={() => setPerms((p) => togglePerm(p, k))}
             >
               <span className={`check-box${perms[k] ? ' on' : ''}`}>{perms[k] && <Icon name="check" size={13} stroke={3} />}</span>
               <span className="col" style={{ gap: 1 }}>
@@ -277,7 +295,12 @@ type Errors = Partial<Record<'name' | 'username' | 'email' | 'password', string>
 function AddMember({ onCancel, onCreated }: { onCancel?: () => void; onCreated: (c: { name: string; username: string; password: string }) => void }) {
   const submit = useStore((s) => s.submit);
   const roles = useStore((s) => s.data.roles);
+  const { isAdmin } = useCurrentUser();
+  const hs = useHouses();
   const [form, setForm] = useState({ name: '', username: '', email: '', roleId: 'Warehouse', password: generatePassword() });
+  // Which production houses the new person starts in. Admins pick; anyone else adds people to their own house.
+  const [houseIds, setHouseIds] = useState<string[]>(hs.current ? [hs.current.id] : []);
+  const pickHouses = hs.enabled && isAdmin && !isAdminRole(form.roleId);
   const [err, setErr] = useState<Errors>({});
   const [busy, setBusy] = useState(false);
   const [touchedUsername, setTouchedUsername] = useState(false);
@@ -290,7 +313,7 @@ function AddMember({ onCancel, onCreated }: { onCancel?: () => void; onCreated: 
   async function save(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
-    const res = await submit(() => api.createMember(form));
+    const res = await submit(() => api.createMember(pickHouses ? { ...form, houseIds } : form));
     setBusy(false);
     if (!res.ok) {
       setErr({ ...(res.fieldErrors ?? {}), ...(res.fieldErrors ? {} : { name: res.error }) });
@@ -365,6 +388,35 @@ function AddMember({ onCancel, onCreated }: { onCancel?: () => void; onCreated: 
           ))}
         </div>
       </div>
+      {hs.enabled &&
+        (pickHouses ? (
+          <div>
+            <div className="field-label">Production houses</div>
+            <div className="house-people">
+              {hs.houses.map((h) => {
+                const on = houseIds.includes(h.id);
+                return (
+                  <button
+                    key={h.id}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={on}
+                    className="perm-toggle compact"
+                    onClick={() => setHouseIds((ids) => (on ? ids.filter((x) => x !== h.id) : [...ids, h.id]))}
+                  >
+                    <span className={`check-box${on ? ' on' : ''}`}>{on && <Icon name="check" size={13} stroke={3} />}</span>
+                    <span style={{ fontWeight: 700 }}>{h.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="row-sub" style={{ marginTop: 6 }}>
+              {houseIds.length ? 'They only see and work in the houses ticked here.' : "Without a house they can sign in but won't see anything until you add them to one."}
+            </div>
+          </div>
+        ) : (
+          <div className="row-sub">{isAdminRole(form.roleId) ? 'Admins see and work in every production house.' : `They will be added to ${hs.current?.name ?? 'your production house'}.`}</div>
+        ))}
       <FormField id="tm-pass" label="Temporary password" error={err.password}>
         <div className="input-shell" style={{ height: 48 }} aria-invalid={!!err.password}>
           <input id="tm-pass" placeholder="Enter a temporary password" autoComplete="off" autoCapitalize="none" value={form.password} onChange={(e) => set('password', e.target.value)} />
@@ -439,6 +491,11 @@ function Member({ u }: { u: User }) {
   const [perming, setPerming] = useState(false);
   const locked = u.isOwner || u.id === me.id;
   const customPerms = Object.keys(u.permOverrides ?? {}).length;
+  // Admins see which production houses each person works in.
+  const { isAdmin } = useCurrentUser();
+  const hs = useHouses();
+  const worksEverywhere = u.isOwner || isAdminRole(u.roleId);
+  const inHouses = hs.houses.filter((h) => h.memberIds.includes(u.id)).map((h) => h.name);
 
   return (
     <div className="member">
@@ -459,6 +516,11 @@ function Member({ u }: { u: User }) {
             @{u.username}
             {u.email && ` · ${u.email}`}
           </div>
+          {hs.enabled && isAdmin && (
+            <div className="row-sub ellipsis" style={!worksEverywhere && !inHouses.length ? { color: 'var(--danger)' } : undefined}>
+              {worksEverywhere ? 'All production houses' : inHouses.length ? inHouses.join(', ') : 'Not in a production house yet — sees nothing'}
+            </div>
+          )}
         </div>
         <select
           className="role-select"
@@ -581,7 +643,7 @@ function MemberPerms({ u, onDone }: { u: User; onDone: () => void }) {
       }}
     >
       <div className="row-sub">
-        What {u.name.split(' ')[0]} can change. Starts from the {u.role} role; anything you switch here applies to this person only.
+        What {u.name.split(' ')[0]} can see and change. Starts from the {u.role} role; anything you switch here applies to this person only.
       </div>
       <div className="house-people">
         {PERM_KEYS.map((k) => (
@@ -590,10 +652,11 @@ function MemberPerms({ u, onDone }: { u: User; onDone: () => void }) {
             type="button"
             role="checkbox"
             aria-checked={perms[k]}
+            aria-disabled={impliedOn(perms, k)}
             className="perm-toggle compact"
-            title={PERM_INFO[k].desc}
+            title={impliedOn(perms, k) ? 'Included with a permission to change it' : PERM_INFO[k].desc}
             onClick={() => {
-              setPerms((p) => ({ ...p, [k]: !p[k] }));
+              setPerms((p) => togglePerm(p, k));
               setErr(null);
             }}
           >
@@ -634,25 +697,28 @@ function MemberPerms({ u, onDone }: { u: User; onDone: () => void }) {
 
 // ── Production houses ───────────────────────────────────────────────────────
 
-/** Admin / owner only: independent production houses and who may plan and log batches in each. */
+/** Admin / owner only: independent production houses and who works in each. */
 function ProductionHouses() {
-  const { roleId, isOwner } = useCurrentUser();
+  const { isAdmin } = useCurrentUser();
   const houses = useStore((s) => s.data.houses);
   const users = useStore((s) => s.data.users);
   const send = useStore((s) => s.send);
   const [editing, setEditing] = useState<string | 'new' | null>(null);
-  if (!isOwner && !isAdminRole(roleId)) return null;
+  if (!isAdmin) return null;
 
   async function remove(h: ProductionHouse) {
+    const last = houses.length === 1;
     const ok = await confirmDialog({
       title: `Delete ${h.name}?`,
-      body: "Its plans and batch records stay on record, but are no longer tied to a production house. This can't be undone.",
-      confirmLabel: 'Delete house',
+      body: last
+        ? 'This is your only production house. Its materials, stock, recipes, requests, plans and batches are kept, and the organization goes back to working as one plant that everyone on the team can see.'
+        : `Everything in ${h.name} is deleted with it: its materials and stock, recipes, purchase requests, plans and batch records. Other production houses are not affected. This can't be undone.`,
+      confirmLabel: last ? 'Delete house' : 'Delete house and its data',
       danger: true,
     });
     if (!ok) return;
     const res = await send(() => api.deleteHouse(h.id));
-    if (res) toast(`${res.name} deleted.`);
+    if (res) toast(res.kept ? `${res.name} deleted. Its data was kept.` : `${res.name} and everything in it deleted.`);
   }
 
   return (
@@ -690,7 +756,7 @@ function ProductionHouses() {
                           .filter((u) => h.memberIds.includes(u.id))
                           .map((u) => u.name)
                           .join(', ')
-                      : 'Nobody added yet — only Admins can work here'}
+                      : 'Nobody added yet — only Admins can see it'}
                   </span>
                 </span>
                 <button type="button" className="btn-link" style={{ fontSize: 13 }} onClick={() => setEditing(h.id)}>
@@ -707,13 +773,16 @@ function ProductionHouses() {
         editing !== 'new' && (
           <div className="empty">
             <div className="empty-t">One plant, no houses</div>
-            <div className="empty-s">Add production houses to run departments separately. Each has its own plans and batches, and only the people you pick can work in it.</div>
+            <div className="empty-s">
+              Add production houses to run plants separately. Each has its own materials, warehouse stock, recipes, requests, plans and batches, and only the people you pick can see it. Your
+              first house takes over everything you have now.
+            </div>
           </div>
         )
       )}
       <div className="role-note">
-        Only Admins see and change this. Every house shares the same warehouse stock, materials and recipes. Admins can work in every house; other people need the Production permission and to be
-        added to the house.
+        Only Admins see and change this. Every house is independent: its own materials, warehouse stock, recipes, purchase requests, plans and batches. People see only the houses you add them
+        to, and nothing of the others; what they can do there comes from their role and permissions. Admins work in every house and switch between them at the top of the screen.
       </div>
     </section>
   );
@@ -723,12 +792,11 @@ function ProductionHouses() {
 function HouseForm({ house, onDone }: { house?: ProductionHouse; onDone: () => void }) {
   const submit = useStore((s) => s.submit);
   const users = useStore((s) => s.data.users);
-  const roles = useStore((s) => s.data.roles);
+  const first = useStore((s) => s.data.houses.length === 0);
   const [name, setName] = useState(house?.name ?? '');
   const [members, setMembers] = useState<string[]>(house?.memberIds ?? []);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const canPlan = (u: User) => applyOverrides(roles.find((r) => r.id === u.roleId)?.perms ?? NO_PERMS, u.permOverrides).plan;
   // Admins and the owner already work in every house.
   const pickable = users.filter((u) => !u.isOwner && !isAdminRole(u.roleId));
 
@@ -740,7 +808,7 @@ function HouseForm({ house, onDone }: { house?: ProductionHouse; onDone: () => v
     const res = await submit(() => (house ? api.updateHouse(house.id, form) : api.createHouse(form)));
     setBusy(false);
     if (!res.ok) return setErr(res.fieldErrors?.name ?? res.error);
-    toast(house ? `${res.value.name} saved.` : `${res.value.name} created.`);
+    toast(house ? `${res.value.name} saved.` : first ? `${res.value.name} created. Everything you already had is now in it.` : `${res.value.name} created. It starts empty: add its materials and recipes in Setup.`);
     onDone();
   }
 
@@ -764,7 +832,7 @@ function HouseForm({ house, onDone }: { house?: ProductionHouse; onDone: () => v
         />
       </FormField>
       <div>
-        <div className="field-label">Who can plan and log batches here</div>
+        <div className="field-label">Who works here</div>
         {pickable.length ? (
           <div className="col" style={{ gap: 6 }}>
             {pickable.map((u) => {
@@ -783,7 +851,6 @@ function HouseForm({ house, onDone }: { house?: ProductionHouse; onDone: () => v
                     <span style={{ fontWeight: 700 }}>{u.name}</span>
                     <span className="muted" style={{ fontSize: 12 }}>
                       {u.role}
-                      {!canPlan(u) && ' · needs the Production permission too'}
                     </span>
                   </span>
                 </button>

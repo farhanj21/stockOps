@@ -8,7 +8,8 @@ import type { Actor } from '@/server/actor';
 import { AppError } from '@/server/errors';
 import * as svc from '@/server/services';
 import { loadData, loadSnapshot } from '@/server/snapshot';
-import { actorFor, freshDb, FUDGE, material, PASSWORD, product, SUGAR } from './helpers';
+import { PERMS } from '@/lib/roles';
+import { actorFor, freshDb, FUDGE, material, PASSWORD, plant, product, SUGAR } from './helpers';
 
 let db: Db;
 let close: () => Promise<void>;
@@ -40,7 +41,7 @@ describe('organizations', () => {
     const { userId } = await svc.createOrganization(db, { orgName: 'Lahore Sweets', name: 'Sara Khan', email: 'Sara@Example.com', username: 'SKhan', password: 'pw-12345678', sample: false });
     const owner = await svc.authenticate(db, 'skhan', 'pw-12345678');
     expect(owner).toMatchObject({ id: userId, role: 'Admin', isOwner: true, email: 'sara@example.com' });
-    const d = await loadData(db, owner.organizationId);
+    const d = await loadData(db, plant(owner.organizationId));
     expect(d.ingredients).toHaveLength(0);
     expect(d.users.map((u) => u.username)).toEqual(['skhan']);
   });
@@ -48,7 +49,7 @@ describe('organizations', () => {
   it('can start with the sample plant', async () => {
     await svc.createOrganization(db, { orgName: 'Trial', name: 'T', email: 't@x.co', username: 'trial', password: 'pw-12345678', sample: true });
     const u = await svc.authenticate(db, 'trial', 'pw-12345678');
-    const d = await loadData(db, u.organizationId);
+    const d = await loadData(db, plant(u.organizationId));
     expect(d.ingredients).toHaveLength(20);
     expect(d.products).toHaveLength(3);
     expect(d.forecasts.every((f) => f.by === 'T')).toBe(true);
@@ -73,7 +74,7 @@ describe('organizations', () => {
     await expect(svc.removeMember(db, admin, other.userId)).rejects.toMatchObject({ code: 'not_found' });
     // Both have their own PO-2040; receiving ours leaves theirs open.
     await svc.receivePO(db, warehouse, 'PO-2040');
-    const theirs = await loadData(db, other.organizationId);
+    const theirs = await loadData(db, plant(other.organizationId));
     expect(theirs.pos.find((p) => p.id === 'PO-2040')?.status).toBe('Open');
     expect((await loadSnapshot(db, admin)).data.users.map((u) => u.username)).not.toContain('other');
   });
@@ -136,7 +137,7 @@ describe('team accounts', () => {
     await expect(svc.authenticate(db, 'pnair', PASSWORD)).rejects.toThrow('Incorrect username or password.');
     // The username is free again and their plans keep their name.
     await svc.createMember(db, admin, { name: 'Priya N', username: 'pnair', email: null, roleId: 'Production', password: '12345678' });
-    expect((await loadData(db, orgId)).forecasts[0].by).toBe('Priya Nair');
+    expect((await loadData(db, plant(orgId))).forecasts[0].by).toBe('Priya Nair');
   });
 
   it('admins edit names and emails; emails stay unique and the owner is protected', async () => {
@@ -172,7 +173,7 @@ describe('team accounts', () => {
 });
 
 describe('custom roles', () => {
-  const NONE = { stock: false, receive: false, request: false, plan: false, setup: false, team: false, costs: false, calc: false };
+  const NONE = { viewStock: false, viewOrders: false, viewPlan: false, stock: false, receive: false, request: false, plan: false, setup: false, team: false, costs: false, calc: false };
 
   it('admins create a role, give it to someone, and its permissions apply', async () => {
     const { id } = await svc.createRole(db, admin, { name: 'Store keeper', perms: { ...NONE, stock: true, receive: true } });
@@ -237,7 +238,7 @@ describe('custom roles', () => {
 });
 
 describe('permissions for one person', () => {
-  const WAREHOUSE = { stock: true, receive: true, request: true, plan: false, setup: false, team: false, costs: false, calc: false };
+  const WAREHOUSE = PERMS.Warehouse;
 
   it('an Admin adds or removes any permission for one team member, on top of their role', async () => {
     const fudge = await product(db, orgId, FUDGE);
@@ -275,16 +276,18 @@ describe('permissions for one person', () => {
 
 describe('production houses', () => {
   const batch = (productId: string, batchNo: string) => ({ productId, batchNo, date: '2026-10-20', cases: 50, looseUnits: 0 });
+  const cocoa = { name: 'Cocoa', kind: 'ingredient' as const, unit: 'kg', packName: 'bag', pack: 25, cost: 4000, par: 50 };
 
   it('only an Admin sets houses up and chooses who works in each', async () => {
     await forbidden(svc.createHouse(db, production, { name: 'Unit 1', memberIds: [] }));
     const { id } = await svc.createHouse(db, admin, { name: 'Unit 1', memberIds: [production.userId] });
     await expect(svc.createHouse(db, admin, { name: 'unit 1', memberIds: [] })).rejects.toMatchObject({ code: 'conflict' });
-    await forbidden(svc.updateHouse(db, production, id, { name: 'Mine', memberIds: [production.userId] }));
-    await forbidden(svc.deleteHouse(db, production, id));
-    expect((await loadData(db, orgId)).houses).toEqual([{ id, name: 'Unit 1', memberIds: [production.userId] }]);
+    const priya = await actorFor(db, 'pnair');
+    await forbidden(svc.updateHouse(db, priya, id, { name: 'Mine', memberIds: [priya.userId] }));
+    await forbidden(svc.deleteHouse(db, priya, id));
+    expect((await loadSnapshot(db, await actorFor(db, 'areyes'))).data.houses).toEqual([{ id, name: 'Unit 1', memberIds: [production.userId] }]);
     await svc.updateHouse(db, admin, id, { name: 'Sauce plant', memberIds: [] });
-    expect((await loadData(db, orgId)).houses).toEqual([{ id, name: 'Sauce plant', memberIds: [] }]);
+    expect((await loadSnapshot(db, await actorFor(db, 'areyes'))).data.houses).toEqual([{ id, name: 'Sauce plant', memberIds: [] }]);
     // People from another organization can't be added.
     await svc.createOrganization(db, { orgName: 'Other', name: 'O', email: 'o@x.co', username: 'other', password: 'pw-12345678', sample: false });
     const other = await actorFor(db, 'other');
@@ -292,40 +295,238 @@ describe('production houses', () => {
     await expect(svc.updateHouse(db, other, id, { name: 'Theirs', memberIds: [] })).rejects.toMatchObject({ code: 'not_found' });
   });
 
-  it('plans and batches belong to a house, and only its members or an Admin work in it', async () => {
-    const fudge = await product(db, orgId, FUDGE);
+  it('the first house takes over what the organization had; later houses start empty', async () => {
+    const before = await loadData(db, plant(orgId));
+    const a = await svc.createHouse(db, admin, { name: 'Unit A', memberIds: [production.userId] });
+    expect(a.first).toBe(true);
+    const inA = await loadData(db, { organizationId: orgId, houseId: a.id });
+    expect(inA.ingredients).toEqual(before.ingredients);
+    expect(inA.recipes).toEqual(before.recipes);
+    expect(inA.pos.map((p) => p.id)).toEqual(before.pos.map((p) => p.id));
+    expect(inA.batches).toHaveLength(before.batches.length);
+    expect(inA.forecasts.map((f) => f.id)).toEqual(before.forecasts.map((f) => f.id));
+    expect(inA.lastStockUpdate).toEqual(before.lastStockUpdate);
+    // Nothing is left outside a house.
+    expect((await loadData(db, plant(orgId))).ingredients).toHaveLength(0);
+
+    const b = await svc.createHouse(db, admin, { name: 'Unit B', memberIds: [warehouse.userId] });
+    expect(b.first).toBe(false);
+    const inB = await loadData(db, { organizationId: orgId, houseId: b.id });
+    expect(inB).toMatchObject({ ingredients: [], products: [], recipes: {}, forecasts: [], pos: [], batches: [], lastStockUpdate: null });
+  });
+
+  it("a house's materials, stock, recipes, requests, plans and batches are its own", async () => {
+    const a = await svc.createHouse(db, admin, { name: 'Unit A', memberIds: [production.userId] });
+    const b = await svc.createHouse(db, admin, { name: 'Unit B', memberIds: [warehouse.userId] });
+    const adminA = await actorFor(db, 'areyes', a.id);
+    const adminB = await actorFor(db, 'areyes', b.id);
+    expect([adminA.houseId, adminB.houseId]).toEqual([a.id, b.id]);
+    const priya = await actorFor(db, 'pnair'); // Production, Unit A
+    const marco = await actorFor(db, 'msilva'); // Warehouse, Unit B
+    expect([priya.houseId, marco.houseId]).toEqual([a.id, b.id]);
+    // Asking for a house you aren't in falls back to your own.
+    expect((await actorFor(db, 'pnair', b.id)).houseId).toBe(a.id);
+
+    // Unit B builds its own plant; the same names as Unit A are fine.
+    const sugarA = await material(db, orgId, SUGAR);
+    const fudgeA = await product(db, orgId, FUDGE);
+    const { id: sugarB } = await svc.addMaterial(db, adminB, { ...cocoa, name: SUGAR });
+    const { id: fudgeB } = await svc.addProduct(db, adminB, { name: FUDGE, batchKg: 100, upb: 400, upc: 20 });
+    await svc.addRecipeLine(db, adminB, fudgeB, sugarB, 10);
+    await svc.setStock(db, marco, sugarB, 'inHand', 500);
+    const sugarANow = async () => (await db.select().from(t.ingredients).where(eq(t.ingredients.id, sugarA.id)))[0];
+    expect((await sugarANow()).inHand).toBe(sugarA.inHand); // Unit A's sugar didn't move
+
+    // Ids from the other house don't exist for you, whatever your role.
+    await expect(svc.setStock(db, marco, sugarA.id, 'inHand', 1)).rejects.toMatchObject({ code: 'not_found' });
+    await expect(svc.updateMaterial(db, adminB, sugarA.id, { par: 1 })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(svc.addRecipeLine(db, adminB, fudgeB, sugarA.id, 1)).rejects.toMatchObject({ code: 'not_found' });
+    await expect(svc.addRecipeLine(db, adminA, fudgeA.id, sugarB, 1)).rejects.toMatchObject({ code: 'not_found' });
+    await expect(svc.addForecast(db, adminB, { productId: fudgeA.id, batches: 1, date: '2026-11-01' })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(svc.receivePO(db, marco, 'PO-2040')).rejects.toMatchObject({ code: 'not_found' });
+    await expect(svc.deletePO(db, adminB, 'PO-2040')).rejects.toMatchObject({ code: 'not_found' });
+    await expect(svc.createPO(db, marco, [{ ingredientId: sugarA.id, packs: 1 }])).rejects.toMatchObject({ code: 'not_found' });
+
+    // Requests: Unit B's goes onto Unit B's pipeline only, and numbers never repeat in the organization.
+    const po = await svc.createPO(db, marco, [{ ingredientId: sugarB, packs: 2 }]);
+    const dataA = await loadData(db, adminA);
+    expect(dataA.pos.some((p) => p.id === po.id)).toBe(false);
+    expect((await loadData(db, adminB)).pos.map((p) => p.id)).toEqual([po.id]);
+    expect((await sugarANow()).pipeline).toBe(sugarA.pipeline);
+    const poA = await svc.createPO(db, adminA, [{ ingredientId: sugarA.id, packs: 1 }]);
+    expect(poA.id).not.toBe(po.id);
+
+    // Plans and batches: each house has its own, and the same batch number can be used in both.
+    const planA = await svc.addForecast(db, priya, { productId: fudgeA.id, batches: 2, date: '2026-11-01' });
+    await svc.logBatch(db, priya, { ...batch(fudgeA.id, 'H-1'), forecastId: planA.id });
+    await svc.logBatch(db, adminB, batch(fudgeB, 'H-1'));
+    await expect(svc.logBatch(db, adminB, batch(fudgeB, 'H-1'))).rejects.toMatchObject({ code: 'conflict' });
+    await expect(svc.logBatch(db, adminB, { ...batch(fudgeB, 'H-2'), forecastId: planA.id })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(svc.removeForecast(db, adminB, planA.id)).rejects.toMatchObject({ code: 'conflict' });
+    const [h1a] = (await loadData(db, adminA)).batches.filter((x) => x.batchNo === 'H-1');
+    const bBatches = (await loadData(db, adminB)).batches;
+    expect(bBatches.map((x) => x.batchNo)).toEqual(['H-1']);
+    expect(h1a.id).not.toBe(bBatches[0].id);
+    await expect(svc.updateBatch(db, adminB, h1a.id, { batchNo: 'H-9', date: '2026-10-20', cases: 1, looseUnits: 0 })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(svc.deleteBatch(db, adminB, h1a.id)).rejects.toMatchObject({ code: 'not_found' });
+    expect((await db.select().from(t.ingredients).where(eq(t.ingredients.id, sugarB)))[0].inHand).toBe(490); // 500 − Unit B's own batch
+
+    // What each person is sent: only their house, and no trace of the other.
+    const snapPriya = await loadSnapshot(db, priya);
+    expect(snapPriya.me).toMatchObject({ houseId: a.id, houseless: false, isAdmin: false });
+    expect(snapPriya.data.houses).toEqual([{ id: a.id, name: 'Unit A', memberIds: [] }]);
+    expect(JSON.stringify(snapPriya)).not.toContain(b.id);
+    expect(JSON.stringify(snapPriya)).not.toContain('Unit B');
+    expect(JSON.stringify(snapPriya)).not.toContain(sugarB);
+    const snapMarco = await loadSnapshot(db, marco);
+    expect(snapMarco.data.ingredients.map((i) => i.id)).toEqual([sugarB]);
+    expect(JSON.stringify(snapMarco)).not.toContain(a.id);
+    expect((await loadSnapshot(db, adminA)).data.houses.map((h) => h.name)).toEqual(['Unit A', 'Unit B']);
+  });
+
+  it("someone not added to any house sees nothing and can't change anything", async () => {
+    const a = await svc.createHouse(db, admin, { name: 'Unit A', memberIds: [production.userId] });
+    const marco = await actorFor(db, 'msilva');
+    expect(marco).toMatchObject({ houseId: null, houseless: true });
+    const snap = await loadSnapshot(db, marco);
+    expect(snap.me.houseless).toBe(true);
+    expect(snap.data).toMatchObject({ ingredients: [], products: [], recipes: {}, forecasts: [], pos: [], batches: [], houses: [] });
+    expect(snap.data.users.map((u) => u.username)).toEqual(['msilva']);
+    const sugar = await material(db, orgId, SUGAR);
+    await forbidden(svc.setStock(db, marco, sugar.id, 'inHand', 1));
+    await forbidden(svc.receivePO(db, marco, 'PO-2040'));
+    await forbidden(svc.generatePO(db, marco, []));
+
+    // Added to the house, they work there; taken out again, they don't.
+    await svc.updateHouse(db, admin, a.id, { name: 'Unit A', memberIds: [production.userId, warehouse.userId] });
+    await svc.setStock(db, await actorFor(db, 'msilva'), sugar.id, 'inHand', 7);
+    await svc.updateHouse(db, admin, a.id, { name: 'Unit A', memberIds: [production.userId] });
+    await forbidden(svc.setStock(db, await actorFor(db, 'msilva'), sugar.id, 'inHand', 8));
+  });
+
+  it('people switch only between the houses they were added to', async () => {
     const a = await svc.createHouse(db, admin, { name: 'Unit A', memberIds: [production.userId] });
     const b = await svc.createHouse(db, admin, { name: 'Unit B', memberIds: [] });
-    const plan = { productId: fudge.id, batches: 2, date: '2026-11-01' };
+    await db.insert(t.sessions).values({ id: 'sess-p', userId: production.userId, expiresAt: new Date(Date.now() + 1e6) });
+    const priya = { ...(await actorFor(db, 'pnair')), sessionId: 'sess-p' };
+    await expect(svc.switchHouse(db, priya, b.id)).rejects.toMatchObject({ code: 'not_found' });
+    await svc.updateHouse(db, admin, b.id, { name: 'Unit B', memberIds: [production.userId] });
+    expect(await svc.switchHouse(db, priya, b.id)).toEqual({ name: 'Unit B' });
+    const [sess] = await db.select().from(t.sessions).where(eq(t.sessions.id, 'sess-p'));
+    expect(sess.houseId).toBe(b.id);
+    expect((await actorFor(db, 'pnair', sess.houseId!)).houseId).toBe(b.id);
+    expect(a.id).not.toBe(b.id);
+  });
 
-    // Once houses exist, every new plan and batch names one.
-    await expect(svc.addForecast(db, production, plan)).rejects.toMatchObject({ fieldErrors: { houseId: expect.any(String) } });
-    await expect(svc.logBatch(db, production, batch(fudge.id, 'H-0'))).rejects.toMatchObject({ fieldErrors: { houseId: expect.any(String) } });
+  it('a house team manager manages only the people of that house; Admin-only things stay with Admins', async () => {
+    const a = await svc.createHouse(db, admin, { name: 'Unit A', memberIds: [production.userId, warehouse.userId] });
+    const b = await svc.createHouse(db, admin, { name: 'Unit B', memberIds: [] });
+    const tom = await actorFor(db, 'tokafor');
+    await svc.updateHouse(db, admin, b.id, { name: 'Unit B', memberIds: [tom.userId] });
+    await svc.setMemberPerms(db, admin, warehouse.userId, { ...PERMS.Warehouse, team: true });
+    const marco = await actorFor(db, 'msilva'); // Unit A, with Team & roles
 
-    await forbidden(svc.addForecast(db, production, { ...plan, houseId: b.id })); // not her house
-    const mine = await svc.addForecast(db, production, { ...plan, houseId: a.id });
-    const theirs = await svc.addForecast(db, admin, { ...plan, houseId: b.id }); // Admins work everywhere
-    const d = await loadData(db, orgId);
-    expect(d.forecasts.find((f) => f.id === mine.id)?.houseId).toBe(a.id);
+    // He sees his own house's people only: not Unit B's, not the Admins.
+    const names = (await loadSnapshot(db, marco)).data.users.map((u) => u.username).sort();
+    expect(names).toEqual(['msilva', 'pnair']);
+    await expect(svc.resetMemberPassword(db, marco, tom.userId, '12345678')).rejects.toMatchObject({ code: 'not_found' });
+    await expect(svc.removeMember(db, marco, tom.userId)).rejects.toMatchObject({ code: 'not_found' });
+    await expect(svc.setMemberRole(db, marco, admin.userId, 'Warehouse')).rejects.toMatchObject({ code: 'not_found' });
+    await svc.setMemberRole(db, marco, production.userId, 'Warehouse');
+    // Admins work in every house, so only an Admin makes one; roles and the organization are shared, so Admin-only too.
+    await forbidden(svc.setMemberRole(db, marco, production.userId, 'Admin'));
+    await forbidden(svc.createMember(db, marco, { name: 'X', username: 'xxx', email: null, roleId: 'Admin', password: '12345678' }));
+    await forbidden(svc.createRole(db, marco, { name: 'Boss', perms: PERMS.Admin }));
+    await forbidden(svc.renameOrganization(db, marco, 'Mine'));
+    await forbidden(svc.createHouse(db, marco, { name: 'Unit C', memberIds: [] }));
 
-    // A batch from a plan goes to the plan's house.
-    await svc.logBatch(db, production, { ...batch(fudge.id, 'H-1'), forecastId: mine.id });
-    await forbidden(svc.logBatch(db, production, { ...batch(fudge.id, 'H-2'), forecastId: theirs.id }));
-    await forbidden(svc.removeForecast(db, production, theirs.id));
-    await svc.logBatch(db, admin, { ...batch(fudge.id, 'H-3'), houseId: b.id });
-    const batches = (await loadData(db, orgId)).batches;
-    expect(batches.find((x) => x.batchNo === 'H-1')?.houseId).toBe(a.id);
-    const h3 = batches.find((x) => x.batchNo === 'H-3')!;
-    expect(h3.houseId).toBe(b.id);
-    await forbidden(svc.updateBatch(db, production, h3.id, { batchNo: 'H-3', date: '2026-10-20', cases: 49, looseUnits: 0 }));
+    // People he adds join his house, whatever houses he asks for.
+    await svc.createMember(db, marco, { name: 'Lena Fischer', username: 'lena', email: null, roleId: 'Production', password: '12345678', houseIds: [b.id] });
+    expect((await actorFor(db, 'lena')).houseId).toBe(a.id);
+    // An Admin chooses the houses.
+    admin = await actorFor(db, 'areyes');
+    await svc.createMember(db, admin, { name: 'Omar Aziz', username: 'omar', email: null, roleId: 'Production', password: '12345678', houseIds: [b.id] });
+    expect((await actorFor(db, 'omar')).houseId).toBe(b.id);
+    await svc.createMember(db, admin, { name: 'No House', username: 'nohouse', email: null, roleId: 'Production', password: '12345678', houseIds: [] });
+    expect((await actorFor(db, 'nohouse')).houseless).toBe(true);
+  });
 
-    // Taken out of the house, she can no longer work there.
-    await svc.updateHouse(db, admin, a.id, { name: 'Unit A', memberIds: [] });
-    await forbidden(svc.logBatch(db, production, { ...batch(fudge.id, 'H-4'), forecastId: mine.id }));
+  it('deleting a house deletes what was in it; deleting the last one goes back to one plant', async () => {
+    const a = await svc.createHouse(db, admin, { name: 'Unit A', memberIds: [] });
+    const b = await svc.createHouse(db, admin, { name: 'Unit B', memberIds: [] });
+    const adminB = await actorFor(db, 'areyes', b.id);
+    const { id: cocoaB } = await svc.addMaterial(db, adminB, cocoa);
+    const { id: barB } = await svc.addProduct(db, adminB, { name: 'Bar', batchKg: 100, upb: 400, upc: 20 });
+    await svc.addRecipeLine(db, adminB, barB, cocoaB, 10);
+    await svc.setStock(db, adminB, cocoaB, 'inHand', 500);
+    await svc.createPO(db, adminB, [{ ingredientId: cocoaB, packs: 1 }]);
+    await svc.addForecast(db, adminB, { productId: barB, batches: 1, date: '2026-11-01' });
+    await svc.logBatch(db, adminB, batch(barB, 'B-1'));
+    const inA = await loadData(db, { organizationId: orgId, houseId: a.id });
 
-    // Deleting a house keeps its records.
-    await svc.deleteHouse(db, admin, b.id);
-    expect((await loadData(db, orgId)).batches.find((x) => x.batchNo === 'H-3')?.houseId).toBeNull();
+    expect(await svc.deleteHouse(db, admin, b.id)).toEqual({ name: 'Unit B', kept: false });
+    expect(await db.select().from(t.ingredients).where(eq(t.ingredients.id, cocoaB))).toHaveLength(0);
+    expect(await db.select().from(t.products).where(eq(t.products.id, barB))).toHaveLength(0);
+    expect(await db.select().from(t.productionBatches).where(eq(t.productionBatches.batchNo, 'B-1'))).toHaveLength(0);
+    // Unit A is untouched.
+    const still = await loadData(db, { organizationId: orgId, houseId: a.id });
+    expect(still.ingredients).toEqual(inA.ingredients);
+    expect(still.pos).toEqual(inA.pos);
+    expect(still.batches).toEqual(inA.batches);
+
+    // The last house: its data stays, and the organization is one plant again.
+    expect(await svc.deleteHouse(db, admin, a.id)).toEqual({ name: 'Unit A', kept: true });
+    const whole = await loadData(db, plant(orgId));
+    expect(whole.ingredients).toEqual(inA.ingredients);
+    expect(whole.batches.map((x) => x.id)).toEqual(inA.batches.map((x) => x.id));
+    expect(whole.houses).toEqual([]);
+    expect(await actorFor(db, 'msilva')).toMatchObject({ houseId: null, houseless: false });
+  });
+});
+
+describe('view permissions', () => {
+  const NONE = { viewStock: false, viewOrders: false, viewPlan: false, stock: false, receive: false, request: false, plan: false, setup: false, team: false, costs: false, calc: false };
+
+  it('a person is sent only what they may view', async () => {
+    const { id } = await svc.createRole(db, admin, { name: 'Viewer', perms: { ...NONE, viewPlan: true } });
+    await svc.setMemberRole(db, admin, warehouse.userId, id);
+    let marco = await actorFor(db, 'msilva');
+    expect(marco.perms).toMatchObject({ viewPlan: true, viewOrders: false, viewStock: false, plan: false });
+    let d = (await loadSnapshot(db, marco)).data;
+    expect(d.forecasts.length).toBeGreaterThan(0);
+    expect(d.batches.length).toBeGreaterThan(0);
+    expect(d.pos).toEqual([]);
+    // Viewing isn't changing.
+    const fudge = await product(db, orgId, FUDGE);
+    await forbidden(svc.addForecast(db, marco, { productId: fudge.id, batches: 1, date: '2026-11-01' }));
+    await forbidden(svc.receivePO(db, marco, 'PO-2040'));
+
+    // Requests only.
+    await svc.setMemberPerms(db, admin, warehouse.userId, { ...NONE, viewOrders: true });
+    marco = await actorFor(db, 'msilva');
+    d = (await loadSnapshot(db, marco)).data;
+    expect(d.pos.length).toBeGreaterThan(0);
+    expect(d.forecasts).toEqual([]);
+    expect(d.batches).toEqual([]);
+
+    // Nothing at all: no plans, no requests, and stock quantities are blanked.
+    await svc.setMemberPerms(db, admin, warehouse.userId, NONE);
+    d = (await loadSnapshot(db, await actorFor(db, 'msilva'))).data;
+    expect(d.pos).toEqual([]);
+    expect(d.forecasts).toEqual([]);
+    expect(d.ingredients.every((i) => i.inHand === 0 && i.pipeline === 0)).toBe(true);
+    expect(d.lastStockUpdate).toBeNull();
+  });
+
+  it('being able to change something includes seeing it', async () => {
+    const { id } = await svc.createRole(db, admin, { name: 'Counter', perms: { ...NONE, stock: true, receive: true } });
+    await svc.setMemberRole(db, admin, warehouse.userId, id);
+    expect((await actorFor(db, 'msilva')).perms).toMatchObject({ viewStock: true, viewOrders: true, viewPlan: false });
+    // Switching the view off for one person doesn't stick while they can still change it.
+    await svc.setMemberPerms(db, admin, warehouse.userId, { ...NONE, stock: true, receive: true, viewStock: false, viewOrders: false });
+    expect((await actorFor(db, 'msilva')).perms).toMatchObject({ viewStock: true, viewOrders: true });
+    // The built-in roles see everything, as before.
+    expect(PERMS.Production).toMatchObject({ viewStock: true, viewOrders: true, viewPlan: true });
   });
 });
 
@@ -341,7 +542,7 @@ describe('setting up a plant from scratch', () => {
     await svc.addRecipeLine(db, owner, bar, box, 20);
     await expect(svc.addRecipeLine(db, owner, bar, cocoa, 1)).rejects.toMatchObject({ code: 'conflict' });
 
-    let d = await loadData(db, owner.organizationId);
+    let d = await loadData(db, plant(owner.organizationId));
     expect(d.recipes[bar]).toEqual([
       { ing: cocoa, qty: 30 },
       { ing: box, qty: 20 },
@@ -355,7 +556,7 @@ describe('setting up a plant from scratch', () => {
     await svc.removeRecipeLine(db, owner, bar, cocoa);
     await svc.deleteMaterial(db, owner, cocoa);
     await svc.deleteProduct(db, owner, bar);
-    d = await loadData(db, owner.organizationId);
+    d = await loadData(db, plant(owner.organizationId));
     expect(d.products).toHaveLength(0);
     expect(d.ingredients.map((i) => i.name)).toEqual(['Box']);
   });
@@ -432,7 +633,7 @@ describe('stock, orders and production', () => {
   it('the snapshot says when stock was last updated and by whom', async () => {
     const sugar = await material(db, orgId, SUGAR);
     await svc.setStock(db, warehouse, sugar.id, 'inHand', 2000);
-    const last = (await loadData(db, orgId)).lastStockUpdate;
+    const last = (await loadData(db, plant(orgId))).lastStockUpdate;
     expect(last?.by).toBe(warehouse.name);
     expect(Date.now() - new Date(last!.at).getTime()).toBeLessThan(60_000);
   });
@@ -441,7 +642,7 @@ describe('stock, orders and production', () => {
     const po = await svc.generatePO(db, admin, []);
     expect(po).toEqual({ id: 'PR-2041', lines: 3 });
     expect((await material(db, orgId, 'Di Sodium Phosphate')).pipeline).toBe(25);
-    const m = buildModel(await loadData(db, orgId));
+    const m = buildModel(await loadData(db, plant(orgId)));
     expect(m.suggestions).toHaveLength(0); // what's in pipeline isn't suggested again
     await expect(svc.generatePO(db, admin, [])).rejects.toMatchObject({ code: 'conflict' });
   });
@@ -449,7 +650,7 @@ describe('stock, orders and production', () => {
   it('receiving everything moves it from pipeline into in-hand and closes the request once', async () => {
     await svc.receivePO(db, warehouse, 'PO-2040');
     expect(await material(db, orgId, SUGAR)).toMatchObject({ inHand: 2443, pipeline: 256 });
-    const po = (await loadData(db, orgId)).pos.find((p) => p.id === 'PO-2040')!;
+    const po = (await loadData(db, plant(orgId))).pos.find((p) => p.id === 'PO-2040')!;
     expect(po.status).toBe('Received');
     expect(po.lines.every((l) => l.received && l.received.qty === l.qty)).toBe(true);
     await expect(svc.receivePO(db, warehouse, 'PO-2040')).rejects.toMatchObject({ code: 'conflict' });
@@ -464,7 +665,7 @@ describe('stock, orders and production', () => {
     expect(await svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 150, ' 2 bags torn ')).toEqual({ closed: false });
     expect(await material(db, orgId, SUGAR)).toMatchObject({ inHand: 2243 + 150, pipeline: 456 - 200 });
     await expect(svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 50, null)).rejects.toMatchObject({ code: 'conflict' });
-    let data = await loadData(db, orgId);
+    let data = await loadData(db, plant(orgId));
     let po = data.pos.find((p) => p.id === 'PO-2040')!;
     expect(po.status).toBe('Open');
     expect(po.lines.find((l) => l.ing === sugar.id)?.received).toMatchObject({ qty: 150, note: '2 bags torn', by: warehouse.name });
@@ -472,7 +673,7 @@ describe('stock, orders and production', () => {
     await svc.receivePOLine(db, warehouse, 'PO-2040', cocoa.id, 100, null);
     expect((await material(db, orgId, 'Cocoa Powder (N)')).pipeline).toBe(24);
     expect(await svc.receivePOLine(db, warehouse, 'PO-2040', lecithin.id, 0, 'not delivered')).toEqual({ closed: true });
-    data = await loadData(db, orgId);
+    data = await loadData(db, plant(orgId));
     po = data.pos.find((p) => p.id === 'PO-2040')!;
     expect(po).toMatchObject({ status: 'Received', receivedBy: warehouse.name });
     expect(await material(db, orgId, 'Soya Lecithin')).toMatchObject({ inHand: lecithin.inHand, pipeline: 0 }); // nothing came; it comes off pipeline
@@ -488,7 +689,7 @@ describe('stock, orders and production', () => {
     await svc.deletePO(db, admin, 'PO-2040');
     expect(await material(db, orgId, SUGAR)).toMatchObject({ inHand: before.inHand, pipeline: 256 });
     expect((await material(db, orgId, 'Cocoa Powder (N)')).pipeline).toBe(24); // received item isn't taken off twice
-    const data = await loadData(db, orgId);
+    const data = await loadData(db, plant(orgId));
     expect(data.pos.find((p) => p.id === 'PO-2040')).toBeUndefined();
     const po = await svc.generatePO(db, admin, []);
     await svc.receivePO(db, warehouse, po.id);
@@ -496,7 +697,7 @@ describe('stock, orders and production', () => {
     await forbidden(svc.deletePO(db, warehouse, po.id));
     await svc.deletePO(db, admin, po.id);
     expect((await material(db, orgId, 'Di Sodium Phosphate')).inHand).toBe(inHand);
-    expect(buildModel(await loadData(db, orgId)).nextPoId).not.toBe(po.id);
+    expect(buildModel(await loadData(db, plant(orgId))).nextPoId).not.toBe(po.id);
     await expect(svc.deletePO(db, admin, po.id)).rejects.toMatchObject({ code: 'not_found' });
   });
 
@@ -508,24 +709,24 @@ describe('stock, orders and production', () => {
     const [after] = await db.select().from(t.forecasts).where(eq(t.forecasts.id, f.id));
     expect(after.batches).toBe(3);
     const [b] = await db.select().from(t.productionBatches).where(eq(t.productionBatches.batchNo, 'B-261021-01'));
-    const m = buildModel(await loadData(db, orgId));
+    const m = buildModel(await loadData(db, plant(orgId)));
     expect(b).toMatchObject({ producedOn: '2026-10-21', plannedKg: 500, plannedUnits: 500, unitsPerCase: 10, actualKg: 488, units: 488, cases: 48, createdBy: production.userId });
     expect(b.materialCost).toBeCloseTo(m.batchCost(m.prodById[f.productId]), 0);
   });
 
   it('a custom-quantity batch deducts the recipe scaled to its units, packaging rounded up', async () => {
     const fudge = await product(db, orgId, FUDGE); // recipe: 500 kg → 500 units, 10 per case
-    const d0 = await loadData(db, orgId);
+    const d0 = await loadData(db, plant(orgId));
     const pack = d0.recipes[fudge.id].map((r) => d0.ingredients.find((i) => i.id === r.ing)!).find((i) => i.kind === 'packaging');
     const packBefore = pack ? num(pack.inHand) : 0;
     const packPerBatch = pack ? num(d0.recipes[fudge.id].find((r) => r.ing === pack.id)!.qty) : 0;
 
     // 15 cases + 3 units = 153 units = 0.306 of the recipe.
     await svc.addForecast(db, production, { productId: fudge.id, batches: 1, date: '2026-11-01', customUnits: 153 });
-    const f = (await loadData(db, orgId)).forecasts.find((x) => x.customUnits === 153)!;
+    const f = (await loadData(db, plant(orgId))).forecasts.find((x) => x.customUnits === 153)!;
     expect(f).toBeTruthy();
     // Committed custom plans allocate the scaled recipe.
-    const m = buildModel(await loadData(db, orgId));
+    const m = buildModel(await loadData(db, plant(orgId)));
     expect(m.planCases(f)).toBeCloseTo(15.3);
 
     await svc.logBatch(db, production, { productId: fudge.id, forecastId: f.id, customUnits: 153, batchNo: 'CU-1', date: '2026-10-21', cases: 15, looseUnits: 0 });
@@ -541,7 +742,7 @@ describe('stock, orders and production', () => {
   it('batches can be logged without a plan', async () => {
     const fudge = await product(db, orgId, FUDGE);
     await svc.logBatch(db, admin, { productId: fudge.id, batchNo: 'X-1', date: '2026-10-20', cases: 50, looseUnits: 0 });
-    expect((await loadData(db, orgId)).batches.find((b) => b.batchNo === 'X-1')).toMatchObject({ forecastId: null, by: 'Ana Reyes' });
+    expect((await loadData(db, plant(orgId))).batches.find((b) => b.batchNo === 'X-1')).toMatchObject({ forecastId: null, by: 'Ana Reyes' });
   });
 
   it('every batch number is unique within the organization', async () => {
@@ -589,7 +790,7 @@ describe('stock, orders and production', () => {
 
   it('only an Admin can delete a batch; the materials it used go back into in-hand stock, with a note', async () => {
     const fudge = await product(db, orgId, FUDGE);
-    const before = await loadData(db, orgId);
+    const before = await loadData(db, plant(orgId));
     await svc.logBatch(db, production, { productId: fudge.id, batchNo: 'D-1', date: '2026-10-20', cases: 50, looseUnits: 0 });
     expect((await material(db, orgId, SUGAR)).inHand).toBe(2243 - 140);
     const [b] = await db.select().from(t.productionBatches).where(eq(t.productionBatches.batchNo, 'D-1'));
@@ -602,7 +803,7 @@ describe('stock, orders and production', () => {
     expect(res.returned).toContainEqual({ name: SUGAR, unit: 'kg', qty: 140 });
     expect(await db.select().from(t.productionBatches).where(eq(t.productionBatches.id, b.id))).toEqual([]);
     // Every material is back exactly where it was before the batch.
-    const after = await loadData(db, orgId);
+    const after = await loadData(db, plant(orgId));
     for (const i of before.ingredients) expect(after.ingredients.find((x) => x.id === i.id)?.inHand).toBe(i.inHand);
     // The return is in the stock history against the batch number.
     const sugar = await material(db, orgId, SUGAR);
@@ -611,7 +812,7 @@ describe('stock, orders and production', () => {
   });
 
   it('deleting a batch that never deducted stock returns nothing', async () => {
-    const [sample] = (await loadData(db, orgId)).batches; // sample batches were inserted without deductions
+    const [sample] = (await loadData(db, plant(orgId))).batches; // sample batches were inserted without deductions
     const stock = (await material(db, orgId, SUGAR)).inHand;
     expect(await svc.deleteBatch(db, admin, sample.id)).toEqual({ batchNo: sample.batchNo, returned: [] });
     expect((await material(db, orgId, SUGAR)).inHand).toBe(stock);
@@ -619,13 +820,13 @@ describe('stock, orders and production', () => {
 
   it('each item is received with its own date', async () => {
     const po = await svc.generatePO(db, admin, []);
-    const d = await loadData(db, orgId);
+    const d = await loadData(db, plant(orgId));
     const lines = d.pos.find((p) => p.id === po.id)!.lines;
     const placed = d.pos.find((p) => p.id === po.id)!.date;
     await expect(svc.receivePOLine(db, warehouse, po.id, lines[0].ing, 1, null, '2999-01-01')).rejects.toMatchObject({ fieldErrors: { date: expect.any(String) } });
     await expect(svc.receivePOLine(db, warehouse, po.id, lines[0].ing, 1, null, '2000-01-01')).rejects.toMatchObject({ fieldErrors: { date: expect.any(String) } });
     await svc.receivePOLine(db, warehouse, po.id, lines[0].ing, lines[0].qty, null, placed);
-    const got = (await loadData(db, orgId)).pos.find((p) => p.id === po.id)!.lines[0].received;
+    const got = (await loadData(db, plant(orgId))).pos.find((p) => p.id === po.id)!.lines[0].received;
     expect(got).toMatchObject({ date: placed, by: warehouse.name });
   });
 
@@ -639,7 +840,7 @@ describe('stock, orders and production', () => {
     expect(after).toMatchObject({ batchNo: 'E-1A', producedOn: '2026-10-19', units: 470, cases: 46, actualKg: 470, notes: 'spill at filling', materialCost: b.materialCost });
     expect((await material(db, orgId, SUGAR)).inHand).toBe(stock);
     // Can't take another batch's number.
-    const [sample] = (await loadData(db, orgId)).batches.filter((x) => x.batchNo !== 'E-1A');
+    const [sample] = (await loadData(db, plant(orgId))).batches.filter((x) => x.batchNo !== 'E-1A');
     await expect(svc.updateBatch(db, production, b.id, { batchNo: sample.batchNo, date: '2026-10-19', cases: 47, looseUnits: 0 })).rejects.toMatchObject({ code: 'conflict' });
   });
 
@@ -722,7 +923,7 @@ describe('sample data', () => {
     await svc.createMember(db, admin, { name: 'Sam', username: 'sam', email: null, roleId: 'Warehouse', password: '12345678' });
     await forbidden(svc.replaceWithSample(db, warehouse));
     await svc.replaceWithSample(db, admin);
-    const d = await loadData(db, orgId);
+    const d = await loadData(db, plant(orgId));
     expect(d.pos.map((p) => p.id)).toEqual(['PO-2040', 'PO-2039']);
     expect(d.users.map((u) => u.username)).toContain('sam');
     const [{ value }] = await db.select({ value: t.ingredients.id }).from(t.ingredients).where(and(eq(t.ingredients.organizationId, orgId), eq(t.ingredients.name, SUGAR)));

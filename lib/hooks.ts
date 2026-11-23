@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useCallback, useSyncExternalStore } from 'react';
 import { SHOW_COST as SHOW_COST_OPTION } from './config';
-import { isAdminRole, NO_PERMS } from './roles';
+import { NO_PERMS } from './roles';
 import { useStore } from './store';
 import type { User } from './types';
 import { useUI, type UIState } from './ui';
@@ -31,20 +31,31 @@ export function useCurrentUser() {
   const role = me?.role ?? '';
   const roleId = me?.roleId ?? '';
   const user: User = users.find((u) => u.id === me?.userId) ?? { id: me?.userId ?? '', name: '—', username: '', email: '', roleId, role, isOwner: false };
-  return { user, role, roleId, isOwner: me?.isOwner ?? false, org: me?.org ?? null, demo: me?.demo ?? false, sampleData: me?.sampleData ?? false, perms: me?.perms ?? NO_PERMS };
+  return {
+    user,
+    role,
+    roleId,
+    isOwner: me?.isOwner ?? false,
+    /** Owner or Admin role: sets up production houses and works in all of them. */
+    isAdmin: me?.isAdmin ?? false,
+    org: me?.org ?? null,
+    demo: me?.demo ?? false,
+    sampleData: me?.sampleData ?? false,
+    perms: me?.perms ?? NO_PERMS,
+    /** The organization has production houses, but this person hasn't been added to one. */
+    houseless: me?.houseless ?? false,
+  };
 }
 
 /**
- * Production houses for the signed-in person: every house (for labels and filters), and the ones
- * they may plan and log batches in (all of them for an Admin or the owner).
+ * Production houses for the signed-in person: the ones they may work in (every house for an Admin)
+ * and the one they are in now. Everything on screen belongs to the current house.
  */
 export function useHouses() {
   const houses = useStore((s) => s.data.houses);
-  const me = useStore((s) => s.me);
-  const all = !!me && (me.isOwner || isAdminRole(me.roleId));
-  const mine = all ? houses : houses.filter((h) => h.memberIds.includes(me?.userId ?? ''));
-  const name = (id?: string | null) => houses.find((h) => h.id === id)?.name ?? '';
-  return { houses, mine, enabled: houses.length > 0, name, canUse: (id?: string | null) => !id || all || mine.some((h) => h.id === id) };
+  const houseId = useStore((s) => s.me?.houseId ?? null);
+  const current = houses.find((h) => h.id === houseId) ?? null;
+  return { houses, current, enabled: houses.length > 0 };
 }
 
 /** Rs costs are shown only when the display option is on and the person's role has "See costs". */

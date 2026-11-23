@@ -52,7 +52,7 @@ export interface Forecast {
   customUnits: number | null;
   date: string;
   by: string;
-  /** Production house the plan belongs to (null / missing when there is none). */
+  /** Production house the plan belongs to (null / missing when the organization has none). */
   houseId?: string | null;
 }
 
@@ -64,7 +64,7 @@ export interface Batch {
   date: string;
   productId: string;
   forecastId: string | null;
-  /** Production house that made it (null / missing when there is none). */
+  /** Production house that made it (null / missing when the organization has none). */
   houseId?: string | null;
   /** Recipe batch weight when it was made. */
   plannedKg: number;
@@ -120,11 +120,14 @@ export interface User {
   permOverrides?: Partial<Perms>;
 }
 
-/** An independent production department; only its members (and Admins) plan and log batches there. */
+/**
+ * An independent production house with its own materials, stock, recipes, requests, plans and
+ * batches. Only its members (and Admins) see or change anything in it.
+ */
 export interface ProductionHouse {
   id: string;
   name: string;
-  /** User ids of the people an Admin gave access to. */
+  /** User ids of the people an Admin gave access to. Only filled in for Admins. */
   memberIds: string[];
 }
 
@@ -140,7 +143,7 @@ export interface Data {
   batches: Batch[];
   /** Built-in roles first, then the organization's custom roles. */
   roles: RoleDef[];
-  /** Production houses, oldest first (empty when the organization doesn't use them). */
+  /** The production houses this person may work in, oldest first (empty when the organization doesn't use them). */
   houses: ProductionHouse[];
   /** Latest stock count, adjustment, import or delivery received (ISO time), or null if never. */
   lastStockUpdate?: { at: string; by: string } | null;

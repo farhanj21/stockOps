@@ -1,4 +1,5 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { Role } from '@/lib/types';
 import { seed as sampleData } from '@/lib/seed';
 import { hashPassword } from '@/server/password';
@@ -24,8 +25,9 @@ type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 /**
  * Fill an organization with the sample chocolate plant: materials, products, recipes,
  * two plans and two POs. `authorFor` maps the sample's people to real users of the org.
+ * `houseId` is the production house it goes into (null for an organization without houses).
  */
-export async function insertSampleContent(db: Db | Tx, organizationId: string, authorFor: (sampleName: string) => string | null) {
+export async function insertSampleContent(db: Db | Tx, organizationId: string, authorFor: (sampleName: string) => string | null, houseId: string | null = null) {
   const d = sampleData();
   const ingId = new Map(d.ingredients.map((i) => [i.id, newId('ing')]));
   const prodId = new Map(d.products.map((p) => [p.id, newId('prd')]));
@@ -35,6 +37,7 @@ export async function insertSampleContent(db: Db | Tx, organizationId: string, a
       ...i,
       id: ingId.get(i.id)!,
       organizationId,
+      houseId,
       cost: n(i.cost),
       pack: n(i.pack),
       par: n(i.par),
@@ -47,6 +50,7 @@ export async function insertSampleContent(db: Db | Tx, organizationId: string, a
     d.products.map((p, position) => ({
       id: prodId.get(p.id)!,
       organizationId,
+      houseId,
       name: p.name,
       batchKg: n(p.batchKg),
       unitsPerBatch: n(p.upb),
@@ -64,6 +68,7 @@ export async function insertSampleContent(db: Db | Tx, organizationId: string, a
     d.forecasts.map((f) => ({
       id: newId('fc'),
       organizationId,
+      houseId,
       productId: prodId.get(f.productId)!,
       batches: f.batches,
       targetDate: f.date,
@@ -76,6 +81,7 @@ export async function insertSampleContent(db: Db | Tx, organizationId: string, a
     await db.insert(t.purchaseOrders).values({
       id,
       organizationId,
+      houseId,
       code: po.id,
       status: po.status,
       placedOn: po.date,
@@ -106,6 +112,7 @@ export async function insertSampleContent(db: Db | Tx, organizationId: string, a
       d.batches.map((b) => ({
         id: newId('bat'),
         organizationId,
+        houseId,
         batchNo: b.batchNo,
         producedOn: b.date,
         productId: prodId.get(b.productId)!,
@@ -123,19 +130,24 @@ export async function insertSampleContent(db: Db | Tx, organizationId: string, a
   }
 }
 
-/** Remove every material, product, plan, PO and stock movement of an organization. People stay. */
-export async function clearContent(db: Db | Tx, organizationId: string) {
-  const pos = db.select({ id: t.purchaseOrders.id }).from(t.purchaseOrders).where(eq(t.purchaseOrders.organizationId, organizationId));
-  const prods = db.select({ id: t.products.id }).from(t.products).where(eq(t.products.organizationId, organizationId));
-  await db.delete(t.stockMovements).where(eq(t.stockMovements.organizationId, organizationId));
+/**
+ * Remove every material, product, plan, PO, batch and stock movement of one production house
+ * (`houseId` null: of an organization that has no houses). People stay, and so do other houses.
+ */
+export async function clearContent(db: Db | Tx, organizationId: string, houseId: string | null = null) {
+  const own = (table: { organizationId: AnyPgColumn; houseId: AnyPgColumn }) =>
+    and(eq(table.organizationId, organizationId), houseId ? eq(table.houseId, houseId) : isNull(table.houseId));
+  const pos = db.select({ id: t.purchaseOrders.id }).from(t.purchaseOrders).where(own(t.purchaseOrders));
+  const prods = db.select({ id: t.products.id }).from(t.products).where(own(t.products));
+  await db.delete(t.stockMovements).where(own(t.stockMovements));
   await db.delete(t.poLines).where(inArray(t.poLines.poId, pos));
-  await db.delete(t.purchaseOrders).where(eq(t.purchaseOrders.organizationId, organizationId));
-  await db.delete(t.productionBatches).where(eq(t.productionBatches.organizationId, organizationId));
-  await db.delete(t.productionRuns).where(eq(t.productionRuns.organizationId, organizationId));
-  await db.delete(t.forecasts).where(eq(t.forecasts.organizationId, organizationId));
+  await db.delete(t.purchaseOrders).where(own(t.purchaseOrders));
+  await db.delete(t.productionBatches).where(own(t.productionBatches));
+  await db.delete(t.productionRuns).where(inArray(t.productionRuns.productId, prods));
+  await db.delete(t.forecasts).where(own(t.forecasts));
   await db.delete(t.recipeLines).where(inArray(t.recipeLines.productId, prods));
-  await db.delete(t.products).where(eq(t.products.organizationId, organizationId));
-  await db.delete(t.ingredients).where(eq(t.ingredients.organizationId, organizationId));
+  await db.delete(t.products).where(own(t.products));
+  await db.delete(t.ingredients).where(own(t.ingredients));
 }
 
 /**

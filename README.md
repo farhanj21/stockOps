@@ -59,6 +59,17 @@ The server enforces every rule below on every request, and keeps each organizati
 
 - **Owner:** always an Admin and can't be demoted or removed.
 - **Admins:** can't remove themselves or take Admin away from themselves.
+- **View permissions:** seeing the stock position, purchase requests and production are three separate permissions. The built-in roles have all three; an Admin can switch any of them off (or leave only them on) for a custom role or for one person, from Team. Being able to change something always includes seeing it.
+
+## Production houses
+
+An organization can be split into production houses (Team → Production houses, Admins only). Each house is independent: its own materials, warehouse stock, recipes, purchase requests, plans and batch records.
+
+- **Who works where:** only an Admin adds people to a house. People see and change only the houses they were added to, and are sent nothing about the others. What they can do inside a house still comes from their role and permissions. Someone not added to any house sees nothing.
+- **Admins:** work in every house and switch between them at the top of the screen. Someone else with Team & roles manages only the people of their own house; roles and organization details stay with Admins.
+- **First house:** takes over everything the organization already had. Later houses start empty.
+- **Deleting a house:** deletes everything in it. The exception is the last house: its data is kept and the organization goes back to one plant.
+- **Without houses:** the organization works as one plant, as before.
 
 ## How the numbers work (`lib/mrp.ts`)
 

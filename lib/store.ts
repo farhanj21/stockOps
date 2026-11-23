@@ -52,7 +52,10 @@ interface StoreState {
 
   setMemberRole: (userId: string, roleId: string) => void;
 
-  addForecast: (f: { productId: string; batches: number; date: string; customUnits?: number | null; houseId?: string | null }) => Promise<boolean>;
+  /** Work in another production house: everything on screen is replaced with that house's data. */
+  switchHouse: (houseId: string) => Promise<string | null>;
+
+  addForecast: (f: { productId: string; batches: number; date: string; customUnits?: number | null }) => Promise<boolean>;
   removeForecast: (id: string) => Promise<Undo | null>;
 
   createPO: (lines: { ingredientId: string; packs: number }[]) => Promise<{ id: string; lines: number } | null>;
@@ -121,14 +124,16 @@ export const useStore = create<StoreState>()((set, get) => {
     timers.set(key, { timer: setTimeout(fire, SAVE_DELAY_MS), fire });
   }
 
-  // Leaving or backgrounding the app: save pending edits now instead of waiting.
+  /** Save pending typed edits now instead of waiting for the pause. */
+  const flush = () => {
+    for (const { timer, fire } of [...timers.values()]) {
+      clearTimeout(timer);
+      fire();
+    }
+  };
+
+  // Leaving or backgrounding the app: save pending edits now.
   if (typeof window !== 'undefined') {
-    const flush = () => {
-      for (const { timer, fire } of [...timers.values()]) {
-        clearTimeout(timer);
-        fire();
-      }
-    };
     window.addEventListener('pagehide', flush);
     document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && flush());
   }
@@ -241,6 +246,13 @@ export const useStore = create<StoreState>()((set, get) => {
         return { users: d.users.map((u) => (u.id === userId ? { ...u, roleId, role, permOverrides: {} } : u)) };
       });
       void send(() => api.setMemberRole(userId, roleId));
+    },
+
+    switchHouse: async (houseId) => {
+      // Edits still waiting to be saved belong to the house being left.
+      flush();
+      const res = await send(() => api.switchHouse(houseId));
+      return res ? res.name : null;
     },
 
     addForecast: async (f) => (await send(() => api.addForecast(f))) !== null,

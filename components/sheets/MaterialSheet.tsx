@@ -17,6 +17,8 @@ export function MaterialSheet({ id }: { id: string }) {
 
   const t = m.total(i);
   const low = m.isLow(i);
+  // Quantities only for people who may see the stock position.
+  const seesStock = perms.viewStock;
   const usedIn = m.data.products.flatMap((p) => {
     const r = m.recipeOf(p.id).find((x) => x.ing === i.id);
     const q = num(r?.qty);
@@ -27,6 +29,7 @@ export function MaterialSheet({ id }: { id: string }) {
     <>
       <SheetHeader kicker={i.kind === 'packaging' ? 'Packaging' : 'Ingredient'} title={i.name} />
       <div className="sheet-body">
+        {seesStock && (
         <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12 }}>
           <div>
             <div className="muted" style={{ fontSize: 12 }}>
@@ -38,20 +41,25 @@ export function MaterialSheet({ id }: { id: string }) {
           </div>
           {low ? <span className="pill danger">−{qu(m.shortOf(i), i.unit)} vs par</span> : <span className="pill ok">At par</span>}
         </div>
+        )}
         <Cells
           cells={[
-            ['In stock (in-hand)', qu(num(i.inHand), i.unit)],
-            ['Pipeline (requested)', qu(num(i.pipeline), i.unit)],
-            ['Par level', qu(num(i.par), i.unit)],
-            ['Pack size', `${qu(num(i.pack), i.unit)} ${i.packName}`],
-            ['Allocated to plans', qu(m.allocOf(i), i.unit)],
-            ['Free after plans', qu(m.free(i), i.unit)],
-            ...(showCost
+            ...(seesStock
               ? ([
-                  ['Cost / ' + i.unit, money(num(i.cost))],
-                  ['Stock value', money(t * num(i.cost))],
+                  ['In stock (in-hand)', qu(num(i.inHand), i.unit)],
+                  ['Pipeline (requested)', qu(num(i.pipeline), i.unit)],
+                  ['Par level', qu(num(i.par), i.unit)],
                 ] as [string, string][])
               : []),
+            ['Pack size', `${qu(num(i.pack), i.unit)} ${i.packName}`],
+            ...(seesStock
+              ? ([
+                  ['Allocated to plans', qu(m.allocOf(i), i.unit)],
+                  ['Free after plans', qu(m.free(i), i.unit)],
+                ] as [string, string][])
+              : []),
+            ...(showCost ? ([['Cost / ' + i.unit, money(num(i.cost))]] as [string, string][]) : []),
+            ...(showCost && seesStock ? ([['Stock value', money(t * num(i.cost))]] as [string, string][]) : []),
           ]}
         />
         <div>
@@ -66,7 +74,7 @@ export function MaterialSheet({ id }: { id: string }) {
                   <span className="row-sub">{qu(q, i.unit)} per batch</span>
                 </span>
                 <span className="tnum" style={{ fontSize: 12, fontWeight: 600, color: 'var(--gold-ink)' }}>
-                  {plural(Math.floor(t / q), 'batch', 'batches')} ›
+                  {seesStock ? `${plural(Math.floor(t / q), 'batch', 'batches')} ›` : '›'}
                 </span>
               </button>
             ))}

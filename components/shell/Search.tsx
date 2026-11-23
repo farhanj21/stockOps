@@ -4,6 +4,7 @@ import { useMemo } from 'react';
 import { Icon } from '@/components/Icon';
 import { useOpeners } from '@/components/sheets/openers';
 import { fmt, num, qu } from '@/lib/format';
+import { useCurrentUser } from '@/lib/hooks';
 import { useModel } from '@/lib/model';
 import { useUI } from '@/lib/ui';
 
@@ -11,6 +12,8 @@ import { useUI } from '@/lib/ui';
 export function useSearchResults() {
   const query = useUI((s) => s.query);
   const m = useModel();
+  // Quantities only for people who may see the stock position.
+  const seesStock = useCurrentUser().perms.viewStock;
   return useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return { q, materials: [], products: [] };
@@ -19,8 +22,8 @@ export function useSearchResults() {
       .map((i) => ({
         id: i.id,
         name: i.name,
-        meta: `${qu(num(i.inHand), i.unit)} in stock · Par ${qu(num(i.par), i.unit)}`,
-        low: m.isLow(i),
+        meta: seesStock ? `${qu(num(i.inHand), i.unit)} in stock · Par ${qu(num(i.par), i.unit)}` : `${qu(num(i.pack), i.unit)} ${i.packName}`,
+        low: seesStock && m.isLow(i),
         shortLabel: '−' + qu(m.shortOf(i), i.unit),
       }));
     const products = m.data.products.flatMap((p) => {
@@ -31,10 +34,10 @@ export function useSearchResults() {
         .find((i) => i && i.name.toLowerCase().includes(q));
       if (!nameHit && !ingHit) return [];
       const c = m.capacity(p, m.inHand);
-      return [{ id: p.id, name: p.name, meta: (!nameHit && ingHit ? `Uses ${ingHit.name} · ` : '') + `${fmt(c.cases)} cases possible` }];
+      return [{ id: p.id, name: p.name, meta: (!nameHit && ingHit ? `Uses ${ingHit.name}` : '') + (seesStock ? `${!nameHit && ingHit ? ' · ' : ''}${fmt(c.cases)} cases possible` : '') }];
     });
     return { q, materials, products };
-  }, [query, m]);
+  }, [query, m, seesStock]);
 }
 
 export function SearchBox({ size }: { size: 'top' | 'page' }) {

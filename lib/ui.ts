@@ -40,10 +40,6 @@ export interface UIState {
   planLoose: Num;
   /** null until the planner picks its default (a week out). */
   planDate: string | null;
-  /** Production house new plans go to ('' = the first one the person can use). */
-  planHouse: string;
-  /** Production screen: show one house's plans, batches and reports ('' = all houses). */
-  houseFilter: string;
   setupTab: SetupTab;
   setupProduct: string;
   poExcluded: Record<string, boolean>;
@@ -85,8 +81,6 @@ export const useUI = create<UIState>()((set) => ({
   planCases: '',
   planLoose: '',
   planDate: null,
-  planHouse: '',
-  houseFilter: '',
   setupTab: 'recipes',
   setupProduct: 'fudge',
   poExcluded: {},

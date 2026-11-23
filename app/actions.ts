@@ -27,7 +27,7 @@ const Field = z.enum(['inHand', 'pipeline']);
 /** A built-in role name or a custom role id; the service checks it belongs to the organization. */
 const RoleId = z.string().min(1, 'Pick a role.').max(120);
 const RoleName = z.string().trim().min(1, 'Give the role a name.').max(40, 'Keep the name under 40 characters.');
-const PermsZ = z.object({ stock: z.boolean(), receive: z.boolean(), request: z.boolean(), plan: z.boolean(), setup: z.boolean(), team: z.boolean(), costs: z.boolean(), calc: z.boolean() });
+const PermsZ = z.object({ viewStock: z.boolean(), viewOrders: z.boolean(), viewPlan: z.boolean(), stock: z.boolean(), receive: z.boolean(), request: z.boolean(), plan: z.boolean(), setup: z.boolean(), team: z.boolean(), costs: z.boolean(), calc: z.boolean() });
 const Name = z.string().trim().min(1, 'This field is required.').max(120);
 const Email = z.string().trim().toLowerCase().regex(EMAIL_RE, 'Enter a valid email address.').max(200);
 const Username = z
@@ -80,7 +80,7 @@ async function act<T>(fn: (db: Db, actor: Actor) => Promise<T>): Promise<ActionR
     const actor = await getActor(db);
     if (!actor) return SIGNED_OUT;
     const value = await fn(db, actor);
-    // Re-read the actor: the action may have changed the caller's own role.
+    // Re-read the actor: the action may have changed the caller's own role or production house.
     const after = (await getActor(db)) ?? actor;
     return { ok: true, value, snapshot: await loadSnapshot(db, after) };
   } catch (e) {
@@ -272,9 +272,9 @@ export async function setBatchKg(productId: string, kg: number) {
 
 // ── Team ────────────────────────────────────────────────────────────────────
 
-export async function createMember(form: { name: string; username: string; email: string; roleId: string; password: string }) {
+export async function createMember(form: { name: string; username: string; email: string; roleId: string; password: string; houseIds?: string[] }) {
   const parsed = z
-    .object({ name: Name, username: Username, email: z.union([z.literal(''), Email]), roleId: RoleId, password: Password })
+    .object({ name: Name, username: Username, email: z.union([z.literal(''), Email]), roleId: RoleId, password: Password, houseIds: z.array(Id).max(1000).optional() })
     .safeParse(form);
   if (!parsed.success) return fieldFail(parsed.error);
   return act((db, actor) => svc.createMember(db, actor, { ...parsed.data, email: parsed.data.email || null }));
@@ -310,6 +310,11 @@ export async function updateHouse(id: string, form: { name: string; memberIds: s
 
 export async function deleteHouse(id: string) {
   return act((db, actor) => svc.deleteHouse(db, actor, Id.parse(id)));
+}
+
+/** Work in another production house on this device; the snapshot that comes back is that house's. */
+export async function switchHouse(id: string) {
+  return act((db, actor) => svc.switchHouse(db, actor, Id.parse(id)));
 }
 
 // ── Roles ───────────────────────────────────────────────────────────────────
@@ -351,12 +356,12 @@ export async function removeMember(userId: string) {
 /** Custom batch size in units (null = a regular recipe batch). */
 const CustomUnits = z.number().int('Whole units only.').min(1, 'Enter how many units to make.').max(1e8).nullable().optional();
 
-export async function addForecast(input: { productId: string; batches: number; date: string; customUnits?: number | null; houseId?: string | null }) {
+export async function addForecast(input: { productId: string; batches: number; date: string; customUnits?: number | null }) {
   return act((db, actor) =>
     svc.addForecast(
       db,
       actor,
-      z.object({ productId: Id, batches: z.number().int().min(1, 'Set at least one batch.').max(100000), date: IsoDate, customUnits: CustomUnits, houseId: Id.nullable().optional() }).parse(input),
+      z.object({ productId: Id, batches: z.number().int().min(1, 'Set at least one batch.').max(100000), date: IsoDate, customUnits: CustomUnits }).parse(input),
     ),
   );
 }
@@ -382,14 +387,13 @@ export async function logBatch(form: {
   productId: string;
   forecastId?: string | null;
   customUnits?: number | null;
-  houseId?: string | null;
   batchNo: string;
   date: string;
   cases: number;
   looseUnits: number;
   notes?: string;
 }) {
-  const parsed = BatchFields.extend({ productId: Id, forecastId: Id.nullable().optional(), customUnits: CustomUnits, houseId: Id.nullable().optional() }).safeParse(form);
+  const parsed = BatchFields.extend({ productId: Id, forecastId: Id.nullable().optional(), customUnits: CustomUnits }).safeParse(form);
   if (!parsed.success) return fieldFail(parsed.error);
   return act((db, actor) => svc.logBatch(db, actor, parsed.data));
 }

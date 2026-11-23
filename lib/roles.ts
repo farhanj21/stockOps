@@ -3,9 +3,16 @@ import type { Role, RoleDef } from './types';
 export const ROLES: Role[] = ['Admin', 'Warehouse', 'Production'];
 
 /**
- * What a role may change. Everyone can view every screen and export.
+ * What a role may see and change. Stock, purchase requests and production each have a view
+ * permission; being able to change one always includes seeing it.
  */
 export interface Perms {
+  /** See the stock position: in-hand, pipeline and par for every material. */
+  viewStock: boolean;
+  /** See warehouse ordering: purchase requests and what to request next. */
+  viewOrders: boolean;
+  /** See production: plans, batch records and reports. */
+  viewPlan: boolean;
   /** Log in-hand / pipeline stock and import stock sheets. */
   stock: boolean;
   /** Receive the items on purchase requests. */
@@ -24,10 +31,30 @@ export interface Perms {
   calc: boolean;
 }
 
-export const PERM_KEYS: (keyof Perms)[] = ['stock', 'receive', 'request', 'plan', 'setup', 'team', 'costs', 'calc'];
+export const PERM_KEYS: (keyof Perms)[] = ['viewStock', 'stock', 'viewOrders', 'request', 'receive', 'viewPlan', 'plan', 'setup', 'team', 'costs', 'calc'];
+
+/** The view-only permissions, and the change permissions that include each of them. */
+export const VIEW_IMPLIED_BY: Partial<Record<keyof Perms, (keyof Perms)[]>> = {
+  viewStock: ['stock'],
+  viewOrders: ['request', 'receive'],
+  viewPlan: ['plan'],
+};
+
+/** Changing something includes seeing it: switch on the view permission behind every change permission. */
+export function withImplied(p: Perms): Perms {
+  const out = { ...p };
+  for (const [view, by] of Object.entries(VIEW_IMPLIED_BY) as [keyof Perms, (keyof Perms)[]][]) if (by.some((k) => p[k])) out[view] = true;
+  return out;
+}
+
+/** True when a view permission is on because a change permission includes it (so it can't be switched off alone). */
+export const impliedOn = (p: Perms, k: keyof Perms) => !!VIEW_IMPLIED_BY[k]?.some((by) => p[by]);
 
 /** Plain-language labels for the role editor and the "what each role can do" list. */
 export const PERM_INFO: Record<keyof Perms, { label: string; desc: string }> = {
+  viewStock: { label: 'View stock', desc: 'See the stock position: in-hand, pipeline and par levels' },
+  viewOrders: { label: 'View requests', desc: 'See warehouse ordering: purchase requests and what needs requesting' },
+  viewPlan: { label: 'View production', desc: 'See production plans, batch records and reports' },
   stock: { label: 'Count stock', desc: 'Change in-hand and pipeline quantities, import stock sheets' },
   receive: { label: 'Receive deliveries', desc: 'Receive items on purchase requests, one by one' },
   request: { label: 'Raise requests', desc: 'Raise new purchase requests for materials' },
@@ -38,25 +65,28 @@ export const PERM_INFO: Record<keyof Perms, { label: string; desc: string }> = {
   calc: { label: 'Batch calculator', desc: "Work out each material's quantity for any batch size, and export it" },
 };
 
-export const NO_PERMS: Perms = { stock: false, receive: false, request: false, plan: false, setup: false, team: false, costs: false, calc: false };
+export const NO_PERMS: Perms = { viewStock: false, viewOrders: false, viewPlan: false, stock: false, receive: false, request: false, plan: false, setup: false, team: false, costs: false, calc: false };
+
+const SEE_ALL = { viewStock: true, viewOrders: true, viewPlan: true };
 
 export const PERMS: Record<Role, Perms> = {
-  Admin: { stock: true, receive: true, request: true, plan: true, setup: true, team: true, costs: true, calc: true },
-  Warehouse: { stock: true, receive: true, request: true, plan: false, setup: false, team: false, costs: false, calc: false },
-  Production: { stock: false, receive: false, request: false, plan: true, setup: false, team: false, costs: false, calc: true },
+  Admin: { ...SEE_ALL, stock: true, receive: true, request: true, plan: true, setup: true, team: true, costs: true, calc: true },
+  Warehouse: { ...SEE_ALL, stock: true, receive: true, request: true, plan: false, setup: false, team: false, costs: false, calc: false },
+  Production: { ...SEE_ALL, stock: false, receive: false, request: false, plan: true, setup: false, team: false, costs: false, calc: true },
 };
 
 /** A role's permissions with one person's individual changes on top. Unknown keys and non-booleans are ignored. */
 export function applyOverrides(base: Perms, overrides?: Partial<Perms> | null): Perms {
   const out = { ...base };
   if (overrides) for (const k of PERM_KEYS) if (typeof overrides[k] === 'boolean') out[k] = overrides[k];
-  return out;
+  return withImplied(out);
 }
 
 /** Only the permissions that differ from the role: what gets stored for one person. */
 export function overridesFrom(base: Perms, wanted: Perms): Partial<Perms> {
   const out: Partial<Perms> = {};
-  for (const k of PERM_KEYS) if (wanted[k] !== base[k]) out[k] = wanted[k];
+  const want = withImplied(wanted);
+  for (const k of PERM_KEYS) if (want[k] !== base[k]) out[k] = want[k];
   return out;
 }
 
@@ -80,6 +110,6 @@ export const ROLE_DESC: Record<Role, string> = {
 /** One line describing a role: the built-in blurb, or its permissions listed. */
 export function roleSummary(r: RoleDef): string {
   if (r.builtIn && isBuiltInRole(r.id)) return ROLE_DESC[r.id];
-  const on = PERM_KEYS.filter((k) => r.perms[k]).map((k) => PERM_INFO[k].label.toLowerCase());
-  return on.length ? `${on.join(', ')}.`.replace(/^./, (c) => c.toUpperCase()) : 'View only.';
+  const on = PERM_KEYS.filter((k) => r.perms[k] && !impliedOn(r.perms, k)).map((k) => PERM_INFO[k].label.toLowerCase());
+  return on.length ? `${on.join(', ')}.`.replace(/^./, (c) => c.toUpperCase()) : 'No access yet.';
 }
