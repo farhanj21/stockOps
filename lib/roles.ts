@@ -75,6 +75,21 @@ export const PERMS: Record<Role, Perms> = {
   Production: { ...SEE_ALL, stock: false, receive: false, request: false, plan: true, setup: false, team: false, costs: false, calc: true },
 };
 
+/**
+ * What an Admin lets one person do with purchase requests in one production house:
+ * 'view' = see them but never raise one, 'generate' = see and raise them.
+ */
+export type RequestAccess = 'view' | 'generate';
+
+export const REQUEST_ACCESS_LABEL: Record<RequestAccess, string> = { view: 'View only', generate: 'Can generate requests' };
+
+/** A person's permissions inside one production house: the house's purchase request setting wins over their role. */
+export function withHouseAccess(p: Perms, access?: RequestAccess | null): Perms {
+  if (access === 'view') return { ...p, viewOrders: true, request: false };
+  if (access === 'generate') return { ...p, viewOrders: true, request: true };
+  return p;
+}
+
 /** A role's permissions with one person's individual changes on top. Unknown keys and non-booleans are ignored. */
 export function applyOverrides(base: Perms, overrides?: Partial<Perms> | null): Perms {
   const out = { ...base };

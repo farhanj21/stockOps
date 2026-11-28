@@ -14,7 +14,7 @@ import { num, qu, round } from '@/lib/format';
 import { planImport, type ImportRow } from '@/lib/import-plan';
 import { buildModel } from '@/lib/mrp';
 import { batchFactor, normBatchNo, producedKg, scaledQty, totalUnits, unitWeightG } from '@/lib/production';
-import { isAdminRole, isBuiltInRole, overridesFrom, ROLES, withImplied, type Perms } from '@/lib/roles';
+import { isAdminRole, isBuiltInRole, overridesFrom, ROLES, withImplied, type Perms, type RequestAccess } from '@/lib/roles';
 import type { MaterialKind, Role } from '@/lib/types';
 import { can, inHouse, isAdmin, plantToday, requireAdmin, requireHouse, requirePerm, resolveHouse, resolveRole, type Actor } from './actor';
 import { AppError, isUniqueViolation } from './errors';
@@ -330,8 +330,24 @@ async function assertHouseNameFree(tx: Db | Tx, actor: Actor, name: string, exce
   if (taken) throw new AppError(msg, 'conflict', { name: msg });
 }
 
-/** Replace who has access to a house. Everyone must be an active member of the organization. */
-async function writeHouseMembers(tx: Tx, actor: Actor, houseId: string, userIds: string[]) {
+export interface HouseInput {
+  name: string;
+  memberIds: string[];
+  /** Purchase request access per member (user id → 'view' or 'generate'); anyone left out follows their role. */
+  requestAccess?: Record<string, RequestAccess>;
+}
+
+/**
+ * Replace who has access to a house, and what each of them may do with its purchase requests.
+ * Everyone must be an active member of the organization.
+ */
+async function writeHouseMembers(tx: Tx, actor: Actor, houseId: string, userIds: string[], given?: Record<string, RequestAccess>) {
+  // When no access settings are sent, the people who stay keep the ones they had.
+  const access =
+    given ??
+    Object.fromEntries(
+      (await tx.select().from(t.productionHouseMembers).where(eq(t.productionHouseMembers.houseId, houseId))).filter((m) => m.requestAccess).map((m) => [m.userId, m.requestAccess!]),
+    );
   const ids = [...new Set(userIds)];
   if (ids.length) {
     const found = await tx
@@ -341,7 +357,7 @@ async function writeHouseMembers(tx: Tx, actor: Actor, houseId: string, userIds:
     if (found.length !== ids.length) throw new AppError('Someone on that list is no longer on the team.', 'not_found');
   }
   await tx.delete(t.productionHouseMembers).where(eq(t.productionHouseMembers.houseId, houseId));
-  if (ids.length) await tx.insert(t.productionHouseMembers).values(ids.map((userId) => ({ houseId, userId })));
+  if (ids.length) await tx.insert(t.productionHouseMembers).values(ids.map((userId) => ({ houseId, userId, requestAccess: access[userId] ?? null })));
 }
 
 /** Every table whose rows belong to a production house. */
@@ -361,7 +377,7 @@ async function moveHouseContent(tx: Tx, organizationId: string, from: string | n
  * Create a house. The organization's first house takes over everything it already had (materials,
  * stock, recipes, requests, plans, batches); every later house starts empty.
  */
-export async function createHouse(db: Db, actor: Actor, input: { name: string; memberIds: string[] }) {
+export async function createHouse(db: Db, actor: Actor, input: HouseInput) {
   requireHouseAdmin(actor);
   const name = input.name.trim();
   const id = newId('house');
@@ -370,22 +386,22 @@ export async function createHouse(db: Db, actor: Actor, input: { name: string; m
     await assertHouseNameFree(tx, actor, name);
     const [{ n }] = await tx.select({ n: count() }).from(t.productionHouses).where(eq(t.productionHouses.organizationId, actor.organizationId));
     await tx.insert(t.productionHouses).values({ id, organizationId: actor.organizationId, name });
-    await writeHouseMembers(tx, actor, id, input.memberIds);
+    await writeHouseMembers(tx, actor, id, input.memberIds, input.requestAccess);
     if (n === 0) await moveHouseContent(tx, actor.organizationId, null, id);
     return n === 0;
   });
   return { id, name, first };
 }
 
-/** Rename a house and set exactly who works in it. */
-export async function updateHouse(db: Db, actor: Actor, id: string, input: { name: string; memberIds: string[] }) {
+/** Rename a house and set exactly who works in it, and who may view or generate its purchase requests. */
+export async function updateHouse(db: Db, actor: Actor, id: string, input: HouseInput) {
   requireHouseAdmin(actor);
   const name = input.name.trim();
   await db.transaction(async (tx) => {
     await ownHouse(tx, actor, id);
     await assertHouseNameFree(tx, actor, name, id);
     await tx.update(t.productionHouses).set({ name }).where(eq(t.productionHouses.id, id));
-    await writeHouseMembers(tx, actor, id, input.memberIds);
+    await writeHouseMembers(tx, actor, id, input.memberIds, input.requestAccess);
   });
   return { name };
 }
@@ -1130,6 +1146,31 @@ export async function createPO(db: Db, actor: Actor, input: PoLineInput[]) {
       throw e;
     }
   }
+}
+
+/**
+ * Raw material ordering starts from a projection: how many kg of each recipe has to be produced.
+ * It is saved per product (so per production house) and shared by everyone who sees purchase
+ * requests there; only people who may generate requests change it.
+ */
+export async function setProjection(db: Db, actor: Actor, productId: string, kg: number) {
+  requirePerm(actor, 'request');
+  if (!(kg >= 0) || !Number.isFinite(kg)) throw new AppError('Enter the kg to produce (0 or more).');
+  const res = await db
+    .update(t.products)
+    .set({ projectionKg: round(kg) })
+    .where(and(eq(t.products.id, productId), eq(t.products.organizationId, actor.organizationId), inHouse(t.products.houseId, actor)))
+    .returning({ id: t.products.id });
+  if (!res.length) throw new AppError('That product no longer exists.', 'not_found');
+}
+
+/** Start the projection over: every recipe of this production house back to 0 kg. */
+export async function clearProjection(db: Db, actor: Actor) {
+  requirePerm(actor, 'request');
+  await db
+    .update(t.products)
+    .set({ projectionKg: 0 })
+    .where(and(eq(t.products.organizationId, actor.organizationId), inHouse(t.products.houseId, actor)));
 }
 
 /**

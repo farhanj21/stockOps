@@ -4,6 +4,7 @@ import { and, eq, gt, lt } from 'drizzle-orm';
 import { cookies, headers } from 'next/headers';
 import type { Db } from '@/db';
 import * as t from '@/db/schema';
+import { withHouseAccess } from '@/lib/roles';
 import { isAdmin, resolveHouse, resolveRole, type Actor } from './actor';
 
 export const SESSION_COOKIE = 'stockops_session';
@@ -37,8 +38,9 @@ export async function getActor(db: Db): Promise<Actor | null> {
   if (!row) return null;
   const role = resolveRole(row.role, row.custom, row.overrides);
   // The house this device last chose, as long as the person may still work there.
-  const { houseId, houseless } = await resolveHouse(db, { userId: row.userId, organizationId: row.organizationId, admin: isAdmin({ ...role, isOwner: row.isOwner }) }, row.wantedHouse);
-  return { userId: row.userId, organizationId: row.organizationId, name: row.name, isOwner: row.isOwner, ...role, sessionId, houseId, houseless };
+  const { houseId, houseless, requestAccess } = await resolveHouse(db, { userId: row.userId, organizationId: row.organizationId, admin: isAdmin({ ...role, isOwner: row.isOwner }) }, row.wantedHouse);
+  // An Admin may have set this person's purchase request access for the house they are working in.
+  return { userId: row.userId, organizationId: row.organizationId, name: row.name, isOwner: row.isOwner, ...role, perms: withHouseAccess(role.perms, requestAccess), sessionId, houseId, houseless };
 }
 
 export async function destroySession(db: Db) {

@@ -3,7 +3,7 @@ import { openPglite, type Db } from '@/db';
 import * as t from '@/db/schema';
 import { createDemoOrganization } from '@/db/seed';
 import type { Role } from '@/lib/types';
-import { PERMS } from '@/lib/roles';
+import { PERMS, withHouseAccess } from '@/lib/roles';
 import { isAdmin, resolveHouse, resolveRole, type Actor, type Scope } from '@/server/actor';
 
 export const PASSWORD = 'test-pass-123';
@@ -29,8 +29,8 @@ export async function actorFor(db: Db, username: string, house?: string): Promis
     .leftJoin(t.customRoles, eq(t.users.customRoleId, t.customRoles.id))
     .where(eq(t.users.username, username));
   const role = resolveRole(u.role, custom, u.permOverrides);
-  const { houseId, houseless } = await resolveHouse(db, { userId: u.id, organizationId: u.organizationId, admin: isAdmin({ ...role, isOwner: u.isOwner }) }, house);
-  return { userId: u.id, organizationId: u.organizationId, name: u.name, isOwner: u.isOwner, ...role, sessionId: 'test', houseId, houseless };
+  const { houseId, houseless, requestAccess } = await resolveHouse(db, { userId: u.id, organizationId: u.organizationId, admin: isAdmin({ ...role, isOwner: u.isOwner }) }, house);
+  return { userId: u.id, organizationId: u.organizationId, name: u.name, isOwner: u.isOwner, ...role, perms: withHouseAccess(role.perms, requestAccess), sessionId: 'test', houseId, houseless };
 }
 
 export const as = (a: Actor, role: Role): Actor => ({ ...a, role, roleId: role, perms: PERMS[role] });

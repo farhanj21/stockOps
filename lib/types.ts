@@ -1,7 +1,7 @@
 /** A numeric field that may be blank while the user is mid-edit. */
 export type Num = number | '';
 
-import type { Perms } from './roles';
+import type { Perms, RequestAccess } from './roles';
 
 /** The built-in roles. Organizations can add their own (see RoleDef). */
 export type Role = 'Admin' | 'Warehouse' | 'Production';
@@ -27,6 +27,8 @@ export interface Ingredient {
   par: Num;
   inHand: Num;
   pipeline: Num;
+  /** Open purchase requests this material is still awaited on: the request number and the quantity requested. */
+  requests?: { id: string; qty: number }[];
 }
 
 export interface Product {
@@ -37,6 +39,8 @@ export interface Product {
   upc: Num;
   /** Grams per unit, entered in Setup ('' when not set). */
   unitG: Num;
+  /** Projection for raw material ordering: kg of this recipe to be produced ('' or 0 = none). */
+  projKg?: Num;
 }
 
 export interface RecipeLine {
@@ -129,6 +133,8 @@ export interface ProductionHouse {
   name: string;
   /** User ids of the people an Admin gave access to. Only filled in for Admins. */
   memberIds: string[];
+  /** Purchase request access an Admin set per member of this house (user id → setting). Only filled in for Admins. */
+  requestAccess: Record<string, RequestAccess>;
 }
 
 export interface Data {

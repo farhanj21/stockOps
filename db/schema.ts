@@ -21,7 +21,7 @@ import {
   timestamp,
   unique,
 } from 'drizzle-orm/pg-core';
-import type { Perms } from '../lib/roles';
+import type { Perms, RequestAccess } from '../lib/roles';
 
 export const roleEnum = pgEnum('role', ['Admin', 'Warehouse', 'Production']);
 export const materialKindEnum = pgEnum('material_kind', ['ingredient', 'packaging', 'utility']);
@@ -146,8 +146,13 @@ export const productionHouseMembers = pgTable(
     userId: text('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    /**
+     * Purchase requests in this house, set by an Admin for this one person: 'view' = may only look,
+     * 'generate' = may also raise them. Null = whatever their role and own permissions say.
+     */
+    requestAccess: text('request_access').$type<RequestAccess>(),
   },
-  (t) => [primaryKey({ columns: [t.houseId, t.userId] })],
+  (t) => [primaryKey({ columns: [t.houseId, t.userId] }), check('house_member_request_access', sql`${t.requestAccess} in ('view', 'generate')`)],
 );
 
 // ── Materials, products, recipes ────────────────────────────────────────────
@@ -190,9 +195,11 @@ export const products = pgTable(
     unitsPerCase: integer('units_per_case').notNull(),
     /** Grams per finished unit. Entered on its own; it doesn't change units per batch or batch size. */
     unitWeightG: qty('unit_weight_g'),
+    /** Projection for raw material ordering: kg of this recipe still to be produced (0 = none). */
+    projectionKg: qty('projection_kg').notNull().default(0),
     position: integer('position').notNull().default(0),
   },
-  (t) => [unique('products_house_name').on(t.organizationId, t.houseId, t.name).nullsNotDistinct()],
+  (t) => [unique('products_house_name').on(t.organizationId, t.houseId, t.name).nullsNotDistinct(), check('products_projection_non_negative', sql`${t.projectionKg} >= 0`)],
 );
 
 /** Bill of materials: absolute quantity per batch. Mix % is derived as qty ÷ batch weight. */

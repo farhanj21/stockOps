@@ -10,10 +10,12 @@ import { useModel } from '@/lib/model';
 import { useStore } from '@/lib/store';
 import type { Ingredient, Num, PoLine } from '@/lib/types';
 import { toast, useUI, type OrdersTab } from '@/lib/ui';
+import { MaterialOrdering } from './MaterialOrdering';
 import { RequestSummary } from './RequestSummary';
 
 const ORDER_TABS: [OrdersTab, string][] = [
   ['requests', 'Requests'],
+  ['ordering', 'Material ordering'],
   ['summary', 'Summary'],
 ];
 
@@ -46,7 +48,7 @@ export function Orders() {
         ))}
       </div>
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-        {tab === 'summary' ? <RequestSummary /> : <Requests />}
+        {tab === 'summary' ? <RequestSummary /> : tab === 'ordering' ? <MaterialOrdering /> : <Requests />}
       </div>
     </div>
   );
@@ -118,7 +120,7 @@ function Requests() {
           {!perms.request ? (
             <div className="empty">
               <div className="empty-t">View only</div>
-              <div className="empty-s">Only Admin and Warehouse can raise purchase requests. Ask them if a material is needed.</div>
+              <div className="empty-s">An Admin decides who can generate purchase requests here. Ask them if a material is needed.</div>
             </div>
           ) : (
           <div className="col" style={{ gap: 12 }}>

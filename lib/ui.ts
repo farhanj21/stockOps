@@ -8,7 +8,7 @@ export type { ImportRow } from './import-plan';
 
 export type SheetType = 'material' | 'product' | 'batch' | 'import' | 'po';
 export type PlanTab = 'plan' | 'batches' | 'calc' | 'reports';
-export type OrdersTab = 'requests' | 'summary';
+export type OrdersTab = 'requests' | 'ordering' | 'summary';
 export type StockFilter = 'all' | 'low' | 'ingredient' | 'packaging';
 export type SetupTab = 'recipes' | 'materials';
 

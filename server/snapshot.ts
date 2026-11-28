@@ -80,7 +80,7 @@ export async function loadData(db: Db, scope: Scope, people: People = { show: 'a
     db.select({ lastRequestNo: t.organizations.lastRequestNo }).from(t.organizations).where(eq(t.organizations.id, org)),
     db.select().from(t.productionHouses).where(eq(t.productionHouses.organizationId, org)).orderBy(asc(t.productionHouses.createdAt), asc(t.productionHouses.name)),
     db
-      .select({ houseId: t.productionHouseMembers.houseId, userId: t.productionHouseMembers.userId })
+      .select({ houseId: t.productionHouseMembers.houseId, userId: t.productionHouseMembers.userId, requestAccess: t.productionHouseMembers.requestAccess })
       .from(t.productionHouseMembers)
       .innerJoin(t.productionHouses, eq(t.productionHouseMembers.houseId, t.productionHouses.id))
       .innerJoin(t.users, eq(t.productionHouseMembers.userId, t.users.id))
@@ -108,6 +108,15 @@ export async function loadData(db: Db, scope: Scope, people: People = { show: 'a
   for (const p of products) recipes[p.id] = [];
   for (const l of lines) (recipes[l.productId] ??= []).push({ ing: l.ingredientId, qty: l.qtyPerBatch });
 
+  // Per material: the open requests it is still awaited on (PR number and quantity), oldest first.
+  const codeOf = new Map(pos.filter(({ po }) => po.status === 'Open').map(({ po }) => [po.id, po.code]));
+  const awaited: Record<string, { id: string; qty: number }[]> = {};
+  for (const { l } of poLines) {
+    const code = codeOf.get(l.poId);
+    if (code && l.receivedQty == null) (awaited[l.ingredientId] ??= []).push({ id: code, qty: l.qty });
+  }
+  for (const list of Object.values(awaited)) list.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+
   const inThisHouse = new Set(houseMembers.filter((x) => x.houseId === scope.houseId).map((x) => x.userId));
   const shown = users.filter((u) => {
     if (people.show === 'all' || u.id === people.selfId) return true;
@@ -127,8 +136,9 @@ export async function loadData(db: Db, scope: Scope, people: People = { show: 'a
       par: i.par,
       inHand: i.inHand,
       pipeline: i.pipeline,
+      requests: awaited[i.id] ?? [],
     })),
-    products: products.map((p) => ({ id: p.id, name: p.name, batchKg: p.batchKg, upb: p.unitsPerBatch, upc: p.unitsPerCase, unitG: p.unitWeightG ?? '' })),
+    products: products.map((p) => ({ id: p.id, name: p.name, batchKg: p.batchKg, upb: p.unitsPerBatch, upc: p.unitsPerCase, unitG: p.unitWeightG ?? '', projKg: p.projectionKg || '' })),
     recipes,
     forecasts: forecasts.map(({ f, by }) => ({ id: f.id, productId: f.productId, batches: f.batches, customUnits: f.customUnits ?? null, date: f.targetDate, by: by ?? '—', houseId: f.houseId })),
     // People see the PO code (PO-2041); it is unique within the organization, so it doubles as the id.
@@ -172,7 +182,10 @@ export async function loadData(db: Db, scope: Scope, people: People = { show: 'a
       const r = resolveRole(u.role, (u.customRoleId && customById.get(u.customRoleId)) || null);
       return { id: u.id, name: u.name, username: u.username, email: u.email ?? '', roleId: r.roleId, role: r.role, isOwner: u.isOwner, permOverrides: overridesFrom(r.perms, applyOverrides(r.perms, u.permOverrides)) };
     }),
-    houses: houses.map((h) => ({ id: h.id, name: h.name, memberIds: houseMembers.filter((x) => x.houseId === h.id).map((x) => x.userId) })),
+    houses: houses.map((h) => {
+      const mine = houseMembers.filter((x) => x.houseId === h.id);
+      return { id: h.id, name: h.name, memberIds: mine.map((x) => x.userId), requestAccess: Object.fromEntries(mine.filter((x) => x.requestAccess).map((x) => [x.userId, x.requestAccess!])) };
+    }),
     roles: [
       ...BUILT_IN_ROLES,
       ...customRoles.map((r) => ({ id: r.id, name: r.name, builtIn: false, perms: resolveRole('Production', r).perms })),
@@ -202,13 +215,15 @@ export async function loadSnapshot(db: Db, actor: Actor): Promise<Snapshot> {
     : {
         ...full,
         // Stock quantities feed the stock, requests and production screens; without any of them they stay hidden.
-        ingredients: seesStock ? full.ingredients : full.ingredients.map((i) => ({ ...i, inHand: 0, pipeline: 0 })),
+        ingredients: seesStock ? full.ingredients : full.ingredients.map((i) => ({ ...i, inHand: 0, pipeline: 0, requests: [] })),
+        // The ordering projection belongs to the purchase requests screen.
+        products: p.viewOrders ? full.products : full.products.map((x) => ({ ...x, projKg: '' as const })),
         lastStockUpdate: seesStock ? full.lastStockUpdate : null,
         pos: p.viewOrders ? full.pos : [],
         forecasts: p.viewPlan ? full.forecasts : [],
         batches: p.viewPlan ? full.batches : [],
         // Admins see every house and who is in it; everyone else only the houses they work in.
-        houses: admin ? full.houses : full.houses.filter((h) => h.memberIds.includes(actor.userId)).map((h) => ({ ...h, memberIds: [] })),
+        houses: admin ? full.houses : full.houses.filter((h) => h.memberIds.includes(actor.userId)).map((h) => ({ ...h, memberIds: [], requestAccess: {} })),
       };
   // The logo itself is fetched separately (it can be tens of KB); the version keeps caches fresh.
   const logoUrl = org.logoUpdatedAt ? `/api/org-logo?v=${org.logoUpdatedAt.getTime()}` : null;

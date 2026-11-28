@@ -9,6 +9,7 @@ import { AppError } from '@/server/errors';
 import * as svc from '@/server/services';
 import { loadData, loadSnapshot } from '@/server/snapshot';
 import { PERMS } from '@/lib/roles';
+import { projectionLines } from '@/lib/projection';
 import { actorFor, freshDb, FUDGE, material, PASSWORD, plant, product, SUGAR } from './helpers';
 
 let db: Db;
@@ -285,9 +286,9 @@ describe('production houses', () => {
     const priya = await actorFor(db, 'pnair');
     await forbidden(svc.updateHouse(db, priya, id, { name: 'Mine', memberIds: [priya.userId] }));
     await forbidden(svc.deleteHouse(db, priya, id));
-    expect((await loadSnapshot(db, await actorFor(db, 'areyes'))).data.houses).toEqual([{ id, name: 'Unit 1', memberIds: [production.userId] }]);
+    expect((await loadSnapshot(db, await actorFor(db, 'areyes'))).data.houses).toEqual([{ id, name: 'Unit 1', memberIds: [production.userId], requestAccess: {} }]);
     await svc.updateHouse(db, admin, id, { name: 'Sauce plant', memberIds: [] });
-    expect((await loadSnapshot(db, await actorFor(db, 'areyes'))).data.houses).toEqual([{ id, name: 'Sauce plant', memberIds: [] }]);
+    expect((await loadSnapshot(db, await actorFor(db, 'areyes'))).data.houses).toEqual([{ id, name: 'Sauce plant', memberIds: [], requestAccess: {} }]);
     // People from another organization can't be added.
     await svc.createOrganization(db, { orgName: 'Other', name: 'O', email: 'o@x.co', username: 'other', password: 'pw-12345678', sample: false });
     const other = await actorFor(db, 'other');
@@ -374,7 +375,7 @@ describe('production houses', () => {
     // What each person is sent: only their house, and no trace of the other.
     const snapPriya = await loadSnapshot(db, priya);
     expect(snapPriya.me).toMatchObject({ houseId: a.id, houseless: false, isAdmin: false });
-    expect(snapPriya.data.houses).toEqual([{ id: a.id, name: 'Unit A', memberIds: [] }]);
+    expect(snapPriya.data.houses).toEqual([{ id: a.id, name: 'Unit A', memberIds: [], requestAccess: {} }]);
     expect(JSON.stringify(snapPriya)).not.toContain(b.id);
     expect(JSON.stringify(snapPriya)).not.toContain('Unit B');
     expect(JSON.stringify(snapPriya)).not.toContain(sugarB);
@@ -928,5 +929,82 @@ describe('sample data', () => {
     expect(d.users.map((u) => u.username)).toContain('sam');
     const [{ value }] = await db.select({ value: t.ingredients.id }).from(t.ingredients).where(and(eq(t.ingredients.organizationId, orgId), eq(t.ingredients.name, SUGAR)));
     expect(value).toBeTruthy();
+  });
+});
+
+describe('raw material ordering', () => {
+  it('shows each material the open purchase requests it is awaited on, until it is received', async () => {
+    const sugar = await material(db, orgId, SUGAR);
+    const stockOf = async (a: Actor) => (await loadSnapshot(db, a)).data.ingredients.find((i) => i.id === sugar.id)!;
+    expect((await stockOf(production)).requests).toEqual([{ id: 'PO-2040', qty: 200 }]);
+    const po = await svc.createPO(db, warehouse, [{ ingredientId: sugar.id, packs: 2 }]);
+    expect((await stockOf(production)).requests).toEqual([
+      { id: 'PO-2040', qty: 200 },
+      { id: po.id, qty: 50 },
+    ]);
+    await svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 200, null);
+    expect((await stockOf(production)).requests).toEqual([{ id: po.id, qty: 50 }]);
+  });
+
+  it('saves the projection per recipe; only people who may raise requests change it', async () => {
+    const fudge = await product(db, orgId, FUDGE);
+    await forbidden(svc.setProjection(db, production, fudge.id, 1000));
+    await svc.setProjection(db, warehouse, fudge.id, 10000);
+    // Production (view requests) sees it; the requirement nets off in-hand, requests and pipeline.
+    const d = (await loadSnapshot(db, production)).data;
+    expect(d.products.find((p) => p.id === fudge.id)!.projKg).toBe(10000);
+    const sugar = projectionLines(d).find((l) => l.i.name === SUGAR)!;
+    expect(sugar).toMatchObject({ need: 2800, inHand: 2243, onRequest: 200, pipeline: 256, packs: 5, qty: 125 });
+
+    // Raising the request moves it under "purchase request", so nothing is left to request.
+    await svc.createPO(db, warehouse, [{ ingredientId: sugar.i.id, packs: sugar.packs }]);
+    const after = projectionLines((await loadSnapshot(db, production)).data).find((l) => l.i.name === SUGAR)!;
+    expect(after).toMatchObject({ onRequest: 325, pipeline: 256, net: 0, packs: 0 });
+
+    await forbidden(svc.clearProjection(db, production));
+    await svc.clearProjection(db, warehouse);
+    expect(projectionLines((await loadSnapshot(db, warehouse)).data)).toEqual([]);
+  });
+
+  it('each production house has its own projection', async () => {
+    const a = await svc.createHouse(db, admin, { name: 'Unit A', memberIds: [warehouse.userId] });
+    const b = await svc.createHouse(db, admin, { name: 'Unit B', memberIds: [] });
+    const adminA = await actorFor(db, 'areyes', a.id);
+    const adminB = await actorFor(db, 'areyes', b.id);
+    const fudge = await product(db, orgId, FUDGE);
+    await svc.setProjection(db, adminA, fudge.id, 500);
+    await expect(svc.setProjection(db, adminB, fudge.id, 900)).rejects.toMatchObject({ code: 'not_found' });
+    await svc.clearProjection(db, adminB);
+    expect((await loadSnapshot(db, adminA)).data.products.find((p) => p.id === fudge.id)!.projKg).toBe(500);
+  });
+
+  it('an Admin sets, house by house, who only views purchase requests and who can generate them', async () => {
+    const a = await svc.createHouse(db, admin, { name: 'Unit A', memberIds: [warehouse.userId, production.userId], requestAccess: { [warehouse.userId]: 'view', [production.userId]: 'generate' } });
+    const b = await svc.createHouse(db, admin, { name: 'Unit B', memberIds: [warehouse.userId] });
+    const sugar = await material(db, orgId, SUGAR);
+
+    // Marco (Warehouse) may raise requests by role, but in Unit A he only views them.
+    const marcoA = await actorFor(db, 'msilva', a.id);
+    expect(marcoA.perms).toMatchObject({ viewOrders: true, request: false, receive: true });
+    await forbidden(svc.createPO(db, marcoA, [{ ingredientId: sugar.id, packs: 1 }]));
+    await forbidden(svc.setProjection(db, marcoA, (await product(db, orgId, FUDGE)).id, 100));
+    expect((await loadSnapshot(db, marcoA)).data.pos.length).toBeGreaterThan(0);
+    // In Unit B nothing was set, so his role decides.
+    expect((await actorFor(db, 'msilva', b.id)).perms.request).toBe(true);
+
+    // Priya (Production) can't raise requests by role, but generates them in Unit A.
+    const priyaA = await actorFor(db, 'pnair', a.id);
+    expect(priyaA.perms).toMatchObject({ viewOrders: true, request: true, stock: false });
+    expect((await svc.createPO(db, priyaA, [{ ingredientId: sugar.id, packs: 1 }])).lines).toBe(1);
+
+    // Admins see the settings; members don't. Renaming without settings keeps them.
+    expect((await loadSnapshot(db, await actorFor(db, 'areyes', a.id))).data.houses[0].requestAccess).toEqual({ [warehouse.userId]: 'view', [production.userId]: 'generate' });
+    expect((await loadSnapshot(db, marcoA)).data.houses.every((h) => Object.keys(h.requestAccess).length === 0)).toBe(true);
+    await svc.updateHouse(db, admin, a.id, { name: 'Unit A1', memberIds: [warehouse.userId, production.userId] });
+    expect((await actorFor(db, 'msilva', a.id)).perms.request).toBe(false);
+    // Back to "as their role".
+    await svc.updateHouse(db, admin, a.id, { name: 'Unit A1', memberIds: [warehouse.userId, production.userId], requestAccess: {} });
+    expect((await actorFor(db, 'msilva', a.id)).perms.request).toBe(true);
+    expect((await actorFor(db, 'pnair', a.id)).perms.request).toBe(false);
   });
 });

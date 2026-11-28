@@ -8,7 +8,7 @@ import { Logo } from '@/components/Logo';
 import { initialsOf } from '@/lib/format';
 import { useCurrentUser, useHouses } from '@/lib/hooks';
 import { generatePassword } from '@/lib/password-gen';
-import { applyOverrides, impliedOn, isAdminRole, NO_PERMS, PERM_INFO, PERM_KEYS, roleSummary, withImplied, type Perms } from '@/lib/roles';
+import { applyOverrides, impliedOn, isAdminRole, NO_PERMS, PERM_INFO, PERM_KEYS, REQUEST_ACCESS_LABEL, roleSummary, withImplied, type Perms, type RequestAccess } from '@/lib/roles';
 import { useStore } from '@/lib/store';
 import type { ProductionHouse, RoleDef, User } from '@/lib/types';
 import { confirmDialog, toast } from '@/lib/ui';
@@ -782,7 +782,8 @@ function ProductionHouses() {
       )}
       <div className="role-note">
         Only Admins see and change this. Every house is independent: its own materials, warehouse stock, recipes, purchase requests, plans and batches. People see only the houses you add them
-        to, and nothing of the others; what they can do there comes from their role and permissions. Admins work in every house and switch between them at the top of the screen.
+        to, and nothing of the others; what they can do there comes from their role and permissions. For purchase requests you can also set, house by house, who may only view them and who
+        can generate them (Edit a house). Admins work in every house and switch between them at the top of the screen.
       </div>
     </section>
   );
@@ -795,6 +796,14 @@ function HouseForm({ house, onDone }: { house?: ProductionHouse; onDone: () => v
   const first = useStore((s) => s.data.houses.length === 0);
   const [name, setName] = useState(house?.name ?? '');
   const [members, setMembers] = useState<string[]>(house?.memberIds ?? []);
+  // Purchase requests in this house, per person: view only, can generate, or as their role says.
+  const [access, setAccess] = useState<Record<string, RequestAccess>>(house?.requestAccess ?? {});
+  const roles = useStore((s) => s.data.roles);
+  /** What the person's role and own permissions give them when the house doesn't say otherwise. */
+  const roleAccess = (u: User) => {
+    const p = applyOverrides(roles.find((r) => r.id === u.roleId)?.perms ?? NO_PERMS, u.permOverrides);
+    return p.request ? 'can generate' : p.viewOrders ? 'view only' : 'no access';
+  };
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // Admins and the owner already work in every house.
@@ -804,7 +813,8 @@ function HouseForm({ house, onDone }: { house?: ProductionHouse; onDone: () => v
     e.preventDefault();
     if (!name.trim()) return setErr('Give the production house a name.');
     setBusy(true);
-    const form = { name, memberIds: members.filter((id) => pickable.some((u) => u.id === id)) };
+    const memberIds = members.filter((id) => pickable.some((u) => u.id === id));
+    const form = { name, memberIds, requestAccess: Object.fromEntries(Object.entries(access).filter(([id]) => memberIds.includes(id))) };
     const res = await submit(() => (house ? api.updateHouse(house.id, form) : api.createHouse(form)));
     setBusy(false);
     if (!res.ok) return setErr(res.fieldErrors?.name ?? res.error);
@@ -838,22 +848,46 @@ function HouseForm({ house, onDone }: { house?: ProductionHouse; onDone: () => v
             {pickable.map((u) => {
               const on = members.includes(u.id);
               return (
-                <button
-                  key={u.id}
-                  type="button"
-                  role="checkbox"
-                  aria-checked={on}
-                  className="perm-toggle compact"
-                  onClick={() => setMembers((m) => (on ? m.filter((x) => x !== u.id) : [...m, u.id]))}
-                >
-                  <span className={`check-box${on ? ' on' : ''}`}>{on && <Icon name="check" size={13} stroke={3} />}</span>
-                  <span className="col" style={{ gap: 1 }}>
-                    <span style={{ fontWeight: 700 }}>{u.name}</span>
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      {u.role}
+                <div key={u.id} className="house-member">
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={on}
+                    className="perm-toggle compact"
+                    onClick={() => setMembers((m) => (on ? m.filter((x) => x !== u.id) : [...m, u.id]))}
+                  >
+                    <span className={`check-box${on ? ' on' : ''}`}>{on && <Icon name="check" size={13} stroke={3} />}</span>
+                    <span className="col" style={{ gap: 1 }}>
+                      <span style={{ fontWeight: 700 }}>{u.name}</span>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        {u.role}
+                      </span>
                     </span>
-                  </span>
-                </button>
+                  </button>
+                  {on && (
+                    <label className="house-access">
+                      <span className="field-label sm" style={{ margin: 0 }}>
+                        Purchase requests
+                      </span>
+                      <select
+                        className="input h44"
+                        value={access[u.id] ?? ''}
+                        aria-label={`Purchase requests for ${u.name} in this house`}
+                        onChange={(e) =>
+                          setAccess((a) => {
+                            const { [u.id]: _old, ...rest } = a;
+                            void _old;
+                            return e.target.value ? { ...rest, [u.id]: e.target.value as RequestAccess } : rest;
+                          })
+                        }
+                      >
+                        <option value="">As their role ({roleAccess(u)})</option>
+                        <option value="view">{REQUEST_ACCESS_LABEL.view}</option>
+                        <option value="generate">{REQUEST_ACCESS_LABEL.generate}</option>
+                      </select>
+                    </label>
+                  )}
+                </div>
               );
             })}
           </div>

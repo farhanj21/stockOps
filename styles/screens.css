@@ -271,10 +271,46 @@
 
 .st-row {
   display: grid;
-  grid-template-columns: minmax(170px, 1.3fr) 110px 164px 164px minmax(170px, 1fr);
+  grid-template-columns: minmax(170px, 1.3fr) 110px 150px 150px minmax(170px, 1fr) minmax(170px, 1fr);
   gap: 14px;
   align-items: center;
   padding: 10px 20px;
+}
+/* Open purchase requests for a material: PR number + quantity. */
+.req-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.req-tag {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.req-tag strong {
+  font-weight: 700;
+  color: var(--strong);
+}
+button.req-tag {
+  cursor: pointer;
+}
+button.req-tag:hover {
+  background: var(--hover);
+}
+.stock-req {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
 }
 .list > .st-row:hover {
   background: var(--hover);
@@ -1280,6 +1316,22 @@ button.back-link {
 
 /* ── Purchase order builder ──────────────────────────────────────────── */
 
+/* Material ordering: one recipe per row with its projected kg. */
+.proj-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+}
+.proj-input {
+  flex: none;
+  width: 150px;
+  height: 44px;
+}
+.proj-input input {
+  text-align: right;
+}
+
 .po-intro {
   padding: 12px 16px;
   border-bottom: 1px solid var(--line-soft);
@@ -1739,4 +1791,25 @@ input.input[readonly],
   font-size: 11px;
   font-weight: 700;
   color: var(--gold-ink);
+}
+
+/* House form: a member's tick, and their purchase request access once ticked. */
+.house-member {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.house-member > .perm-toggle {
+  flex: 1 1 220px;
+}
+.house-access {
+  display: flex;
+  flex: 1 1 260px;
+  align-items: center;
+  gap: 10px;
+}
+.house-access .input {
+  flex: 1;
+  min-width: 0;
 }

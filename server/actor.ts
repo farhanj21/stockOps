@@ -2,7 +2,7 @@ import { and, asc, eq, isNull, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { Db } from '@/db';
 import * as t from '@/db/schema';
-import { applyOverrides, isAdminRole, NO_PERMS, PERMS, type Perms } from '@/lib/roles';
+import { applyOverrides, isAdminRole, NO_PERMS, PERMS, type Perms, type RequestAccess } from '@/lib/roles';
 import type { Role } from '@/lib/types';
 import { AppError } from './errors';
 
@@ -71,6 +71,7 @@ export const isAdmin = (actor: Pick<Actor, 'roleId' | 'isOwner'>) => actor.isOwn
 /**
  * The production houses a person may work in (every house for an Admin, otherwise the ones an Admin
  * added them to) and the one this request works in: the wanted one if they may use it, else their first.
+ * `requestAccess` is what an Admin set for this person's purchase requests in that house (never for Admins).
  */
 export async function resolveHouse(db: Db, who: { userId: string; organizationId: string; admin: boolean }, wanted?: string | null) {
   const all = await db
@@ -78,17 +79,20 @@ export async function resolveHouse(db: Db, who: { userId: string; organizationId
     .from(t.productionHouses)
     .where(eq(t.productionHouses.organizationId, who.organizationId))
     .orderBy(asc(t.productionHouses.createdAt), asc(t.productionHouses.name));
-  if (!all.length) return { houses: all, houseId: null, houseless: false };
+  if (!all.length) return { houses: all, houseId: null, houseless: false, requestAccess: null };
   let houses = all;
+  let access: { id: string; requestAccess: RequestAccess | null }[] = [];
   if (!who.admin) {
     const mine = await db
-      .select({ id: t.productionHouseMembers.houseId })
+      .select({ id: t.productionHouseMembers.houseId, requestAccess: t.productionHouseMembers.requestAccess })
       .from(t.productionHouseMembers)
       .innerJoin(t.productionHouses, eq(t.productionHouseMembers.houseId, t.productionHouses.id))
       .where(and(eq(t.productionHouseMembers.userId, who.userId), eq(t.productionHouses.organizationId, who.organizationId)));
     houses = all.filter((h) => mine.some((m) => m.id === h.id));
+    access = mine;
   }
-  return { houses, houseId: (houses.find((h) => h.id === wanted) ?? houses[0])?.id ?? null, houseless: !houses.length };
+  const houseId = (houses.find((h) => h.id === wanted) ?? houses[0])?.id ?? null;
+  return { houses, houseId, houseless: !houses.length, requestAccess: access.find((m) => m.id === houseId)?.requestAccess ?? null };
 }
 
 const ACTION_LABEL: Record<keyof Perms, string> = {

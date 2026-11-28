@@ -164,6 +164,10 @@ export function Stock() {
                 </div>
               </div>
             )}
+            <div className="stock-req">
+              <span className="cell-k">Purchase request</span>
+              <RequestTags i={i} canOpen={perms.viewOrders} />
+            </div>
             <div className="bar" style={{ marginTop: 14 }}>
               <div className="bar-fill" style={{ width: pct, background: low ? 'var(--danger)' : 'var(--strong)' }} />
               <div className="bar-par" style={{ left: parPos }} />
@@ -179,12 +183,13 @@ export function Stock() {
       {/* Desktop: one table */}
       {rows.length > 0 && (
         <div className="card w-only" style={{ position: 'relative', overflowX: 'auto' }}>
-          <div style={{ minWidth: 860 }} role="table" aria-label="Stock levels">
+          <div style={{ minWidth: 1040 }} role="table" aria-label="Stock levels">
             <div className="st-row st-head" role="row">
               <span role="columnheader">Material</span>
               <span role="columnheader">Pack size</span>
               <span role="columnheader">In-hand</span>
               <span role="columnheader">Pipeline</span>
+              <span role="columnheader">Purchase request</span>
               <span role="columnheader">Against par</span>
             </div>
             <div className="list">
@@ -217,6 +222,9 @@ export function Stock() {
                       </span>
                     ),
                   )}
+                  <div role="cell">
+                    <RequestTags i={i} canOpen={perms.viewOrders} />
+                  </div>
                   <div className="col" style={{ gap: 6 }} role="cell">
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                       <span className="subtle tnum" style={{ fontSize: 12 }}>
@@ -245,5 +253,29 @@ export function Stock() {
         </div>
       )}
     </div>
+  );
+}
+
+/** The open purchase requests a material is still awaited on: each PR number with its quantity. */
+function RequestTags({ i, canOpen }: { i: Ingredient; canOpen: boolean }) {
+  const openSheet = useUI((s) => s.openSheet);
+  const reqs = i.requests ?? [];
+  if (!reqs.length) return <span className="subtle" style={{ fontSize: 13 }}>—</span>;
+  return (
+    <span className="req-tags tnum">
+      {reqs.map((r) =>
+        canOpen ? (
+          <button key={r.id} type="button" className="req-tag" onClick={() => openSheet('po', r.id)} aria-label={`${r.id}, ${qu(r.qty, i.unit)} of ${i.name} requested. View request`}>
+            <strong>{r.id}</strong>
+            <span>{qu(r.qty, i.unit)}</span>
+          </button>
+        ) : (
+          <span key={r.id} className="req-tag">
+            <strong>{r.id}</strong>
+            <span>{qu(r.qty, i.unit)}</span>
+          </span>
+        ),
+      )}
+    </span>
   );
 }

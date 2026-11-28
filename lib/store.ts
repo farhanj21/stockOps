@@ -58,6 +58,12 @@ interface StoreState {
   addForecast: (f: { productId: string; batches: number; date: string; customUnits?: number | null }) => Promise<boolean>;
   removeForecast: (id: string) => Promise<Undo | null>;
 
+  /** Raw material ordering: typed kg of a recipe to produce; saved after a short pause. */
+  setProjection: (productId: string, kg: Num) => void;
+  clearProjection: () => Promise<boolean>;
+  /** Save typed edits that are still waiting, then resolve once the server has them. */
+  settle: () => Promise<void>;
+
   createPO: (lines: { ingredientId: string; packs: number }[]) => Promise<{ id: string; lines: number } | null>;
   receivePO: (id: string) => Promise<boolean>;
   receivePOLine: (id: string, ingredientId: string, qty: number, note: string, date?: string) => Promise<{ closed: boolean } | null>;
@@ -112,6 +118,7 @@ export const useStore = create<StoreState>()((set, get) => {
   }
 
   /** Save after typing pauses. Blank values aren't sent; the field keeps showing blank until edited. */
+  const saving = new Set<Promise<unknown>>();
   function sendLater<T, V extends number | string>(key: string, value: V | '', call: (v: V) => Promise<ActionResult<T>>) {
     const pending = timers.get(key);
     if (pending) clearTimeout(pending.timer);
@@ -119,7 +126,13 @@ export const useStore = create<StoreState>()((set, get) => {
     const fire = () => {
       timers.delete(key);
       if (value === '' || (typeof value === 'string' && !value.trim())) end();
-      else void send(() => call(value as V)).finally(end);
+      else {
+        const p = send(() => call(value as V)).finally(() => {
+          saving.delete(p);
+          end();
+        });
+        saving.add(p);
+      }
     };
     timers.set(key, { timer: setTimeout(fire, SAVE_DELAY_MS), fire });
   }
@@ -260,6 +273,20 @@ export const useStore = create<StoreState>()((set, get) => {
       edit((d) => ({ forecasts: d.forecasts.filter((f) => f.id !== id) }));
       const ok = await send(() => api.removeForecast(id));
       return ok === null ? null : () => void send(() => api.restoreForecast(id));
+    },
+
+    setProjection: (productId, kg) => {
+      edit((d) => ({ products: d.products.map((p) => (p.id === productId ? { ...p, projKg: kg } : p)) }));
+      // A cleared field means "none": it is saved as 0 rather than left as it was.
+      sendLater(`projection|${productId}`, num(kg), (n: number) => api.setProjection(productId, n));
+    },
+    clearProjection: async () => {
+      edit((d) => ({ products: d.products.map((p) => ({ ...p, projKg: '' as const })) }));
+      return (await send(() => api.clearProjection())) !== null;
+    },
+    settle: async () => {
+      flush();
+      await Promise.all([...saving]);
     },
 
     createPO: (lines) => send(() => api.createPO(lines)),

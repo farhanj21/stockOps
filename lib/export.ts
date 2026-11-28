@@ -54,6 +54,8 @@ export function stockRows(m: Model, only?: (id: string) => boolean): Row[] {
         Pack: i.packName,
         'In stock (in-hand)': round(num(i.inHand)),
         Pipeline: round(num(i.pipeline)),
+        'Purchase request': (i.requests ?? []).map((r) => r.id).join(', '),
+        'Quantity on request': round((i.requests ?? []).reduce((a, r) => a + r.qty, 0)),
         'In-hand + pipeline': round(total),
         'Par level': round(num(i.par)),
         'Short of par': round(m.shortOf(i)),

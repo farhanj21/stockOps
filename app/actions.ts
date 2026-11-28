@@ -10,7 +10,7 @@ import { getDb, type Db } from '@/db';
 import type { ActionResult, ImportUndo, Snapshot } from '@/lib/api';
 import { EMAIL_RE } from '@/lib/format';
 import { MATERIAL_KINDS } from '@/lib/types';
-import type { Perms } from '@/lib/roles';
+import type { Perms, RequestAccess } from '@/lib/roles';
 import type { Actor } from '@/server/actor';
 import { AppError } from '@/server/errors';
 import * as svc from '@/server/services';
@@ -294,15 +294,17 @@ export async function setMemberPerms(userId: string, perms: Perms) {
 const HouseForm = z.object({
   name: z.string().trim().min(1, 'Give the production house a name.').max(60, 'Keep the name under 60 characters.'),
   memberIds: z.array(Id).max(1000),
+  requestAccess: z.record(Id, z.enum(['view', 'generate'])).optional(),
 });
+type HouseFormInput = { name: string; memberIds: string[]; requestAccess?: Record<string, RequestAccess> };
 
-export async function createHouse(form: { name: string; memberIds: string[] }) {
+export async function createHouse(form: HouseFormInput) {
   const parsed = HouseForm.safeParse(form);
   if (!parsed.success) return fieldFail(parsed.error);
   return act((db, actor) => svc.createHouse(db, actor, parsed.data));
 }
 
-export async function updateHouse(id: string, form: { name: string; memberIds: string[] }) {
+export async function updateHouse(id: string, form: HouseFormInput) {
   const parsed = HouseForm.safeParse(form);
   if (!parsed.success) return fieldFail(parsed.error);
   return act((db, actor) => svc.updateHouse(db, actor, Id.parse(id), parsed.data));
@@ -419,6 +421,16 @@ export async function createPO(lines: { ingredientId: string; packs: number }[])
     .min(1, 'Add at least one material to the request.')
     .max(1000);
   return act((db, actor) => svc.createPO(db, actor, Lines.parse(lines)));
+}
+
+/** Raw material ordering: kg of one recipe to be produced. */
+export async function setProjection(productId: string, kg: number) {
+  return act((db, actor) => svc.setProjection(db, actor, Id.parse(productId), Qty.parse(kg)));
+}
+
+/** Raw material ordering: set every recipe's projection back to 0. */
+export async function clearProjection() {
+  return act((db, actor) => svc.clearProjection(db, actor));
 }
 
 /** Receive everything still to arrive on a purchase request, as requested. */
