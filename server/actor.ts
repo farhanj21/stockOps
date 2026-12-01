@@ -33,7 +33,7 @@ export const inHouse = (col: AnyPgColumn, scope: Scope): SQL => (scope.houseId ?
 
 type CustomRole = Pick<
   typeof t.customRoles.$inferSelect,
-  'id' | 'name' | 'canViewStock' | 'canViewOrders' | 'canViewPlan' | 'canStock' | 'canReceive' | 'canRequest' | 'canPlan' | 'canSetup' | 'canTeam' | 'canCosts' | 'canCalc'
+  'id' | 'name' | 'canViewStock' | 'canViewOrders' | 'canViewPlan' | 'canStock' | 'canReceive' | 'canRequest' | 'canIssue' | 'canPlan' | 'canSetup' | 'canTeam' | 'canCosts' | 'canCalc'
 >;
 
 /** Resolve a user row's permissions: their custom role if they have one, otherwise the built-in role. */
@@ -54,6 +54,7 @@ export function resolveRole(
           stock: custom.canStock,
           receive: custom.canReceive,
           request: custom.canRequest,
+          issue: custom.canIssue,
           plan: custom.canPlan,
           setup: custom.canSetup,
           team: custom.canTeam,
@@ -104,6 +105,7 @@ const ACTION_LABEL: Record<keyof Perms, string> = {
   setup: 'change recipes, materials or users',
   receive: 'receive deliveries',
   request: 'raise purchase requests',
+  issue: 'issue purchase request numbers',
   team: 'manage the team or roles',
   costs: 'see costs',
   calc: 'use the batch calculator',

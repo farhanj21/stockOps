@@ -5,7 +5,8 @@ import * as t from '@/db/schema';
 import { demoMode, sampleDataEnabled } from '@/db/seed';
 import type { Snapshot } from '@/lib/api';
 import { applyOverrides, BUILT_IN_ROLES, overridesFrom } from '@/lib/roles';
-import type { Data, RecipeLine } from '@/lib/types';
+import { round } from '@/lib/format';
+import type { Data, Ingredient, PoReceipt, RecipeLine } from '@/lib/types';
 import { can, inHouse, isAdmin, resolveRole, type Actor, type Scope } from './actor';
 
 /**
@@ -22,6 +23,8 @@ export async function loadData(db: Db, scope: Scope, people: People = { show: 'a
   const org = scope.organizationId;
   const receiver = alias(t.users, 'receiver');
   const lineReceiver = alias(t.users, 'line_receiver');
+  const lineCloser = alias(t.users, 'line_closer');
+  const issuer = alias(t.users, 'issuer');
   const [ingredients, products, forecasts, pos, users, batches, customRoles, [poSeq], [lastStock], [orgRow], houses, houseMembers] = await Promise.all([
     db
       .select()
@@ -40,10 +43,11 @@ export async function loadData(db: Db, scope: Scope, people: People = { show: 'a
       .where(and(eq(t.forecasts.organizationId, org), inHouse(t.forecasts.houseId, scope), isNull(t.forecasts.deletedAt), gt(t.forecasts.batches, 0)))
       .orderBy(asc(t.forecasts.targetDate), asc(t.forecasts.createdAt)),
     db
-      .select({ po: t.purchaseOrders, by: t.users.name, receivedBy: receiver.name })
+      .select({ po: t.purchaseOrders, by: t.users.name, receivedBy: receiver.name, issuedBy: issuer.name })
       .from(t.purchaseOrders)
       .leftJoin(t.users, eq(t.purchaseOrders.createdBy, t.users.id))
       .leftJoin(receiver, eq(t.purchaseOrders.receivedBy, receiver.id))
+      .leftJoin(issuer, eq(t.purchaseOrders.issuedBy, issuer.id))
       .where(and(eq(t.purchaseOrders.organizationId, org), inHouse(t.purchaseOrders.houseId, scope)))
       .orderBy(desc(t.purchaseOrders.placedOn), desc(t.purchaseOrders.createdAt)),
     db
@@ -60,7 +64,7 @@ export async function loadData(db: Db, scope: Scope, people: People = { show: 'a
     db.select().from(t.customRoles).where(eq(t.customRoles.organizationId, org)).orderBy(asc(t.customRoles.createdAt), asc(t.customRoles.name)),
     // Highest PO number ever raised in the organization, including deleted orders, so a number is never reused.
     db
-      .select({ max: sql<number | null>`max(nullif(regexp_replace(${t.stockMovements.ref}, '[^0-9]', '', 'g'), '')::bigint)` })
+      .select({ max: sql<number | null>`max(substring(${t.stockMovements.ref} from '^P[OR]-([0-9]{1,9})$')::bigint)` })
       .from(t.stockMovements)
       .where(and(eq(t.stockMovements.organizationId, org), eq(t.stockMovements.reason, 'po_created'))),
     // Last time someone changed this house's stock: a count, adjustment, import or delivery received.
@@ -90,17 +94,26 @@ export async function loadData(db: Db, scope: Scope, people: People = { show: 'a
 
   const productIds = products.map((p) => p.id);
   const poIds = pos.map(({ po }) => po.id);
-  const [lines, poLines] = await Promise.all([
+  const [lines, poLines, receipts] = await Promise.all([
     productIds.length
       ? db.select().from(t.recipeLines).where(inArray(t.recipeLines.productId, productIds)).orderBy(asc(t.recipeLines.productId), asc(t.recipeLines.position))
       : Promise.resolve([]),
     poIds.length
       ? db
-          .select({ l: t.poLines, by: lineReceiver.name })
+          .select({ l: t.poLines, by: lineReceiver.name, closedBy: lineCloser.name })
           .from(t.poLines)
           .leftJoin(lineReceiver, eq(t.poLines.receivedBy, lineReceiver.id))
+          .leftJoin(lineCloser, eq(t.poLines.forceClosedBy, lineCloser.id))
           .where(inArray(t.poLines.poId, poIds))
           .orderBy(asc(t.poLines.poId), asc(t.poLines.position))
+      : Promise.resolve([]),
+    poIds.length
+      ? db
+          .select({ r: t.poReceipts, by: t.users.name })
+          .from(t.poReceipts)
+          .leftJoin(t.users, eq(t.poReceipts.receivedBy, t.users.id))
+          .where(inArray(t.poReceipts.poId, poIds))
+          .orderBy(asc(t.poReceipts.createdAt))
       : Promise.resolve([]),
   ]);
 
@@ -108,14 +121,24 @@ export async function loadData(db: Db, scope: Scope, people: People = { show: 'a
   for (const p of products) recipes[p.id] = [];
   for (const l of lines) (recipes[l.productId] ??= []).push({ ing: l.ingredientId, qty: l.qtyPerBatch });
 
-  // Per material: the open requests it is still awaited on (PR number and quantity), oldest first.
-  const codeOf = new Map(pos.filter(({ po }) => po.status === 'Open').map(({ po }) => [po.id, po.code]));
-  const awaited: Record<string, { id: string; qty: number }[]> = {};
-  for (const { l } of poLines) {
-    const code = codeOf.get(l.poId);
-    if (code && l.receivedQty == null) (awaited[l.ingredientId] ??= []).push({ id: code, qty: l.qty });
+  // Every delivery, by the item it belongs to.
+  const receiptsOf = new Map<string, PoReceipt[]>();
+  for (const { r, by } of receipts) {
+    const key = `${r.poId}|${r.ingredientId}`;
+    if (!receiptsOf.has(key)) receiptsOf.set(key, []);
+    receiptsOf.get(key)!.push({ qty: r.qty, grn: r.grnNo ?? '', date: r.receivedOn ?? '', by: by ?? '', note: r.note ?? '' });
   }
-  for (const list of Object.values(awaited)) list.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+
+  // Per material: the open requests it is still awaited on (PR number and balance to arrive), oldest first; those without a number last.
+  const openPo = new Map(pos.filter(({ po }) => po.status === 'Open').map(({ po }) => [po.id, po]));
+  const awaited: Record<string, NonNullable<Ingredient['requests']>> = {};
+  for (const { l } of poLines) {
+    const po = openPo.get(l.poId);
+    if (po && !l.done) {
+      (awaited[l.ingredientId] ??= []).push({ id: po.code ?? po.id, qty: round(Math.max(0, l.qty - (l.receivedQty ?? 0))), ...(po.code ? {} : { pending: true as const }) });
+    }
+  }
+  for (const list of Object.values(awaited)) list.sort((a, b) => Number(!!a.pending) - Number(!!b.pending) || a.id.localeCompare(b.id, undefined, { numeric: true }));
 
   const inThisHouse = new Set(houseMembers.filter((x) => x.houseId === scope.houseId).map((x) => x.userId));
   const shown = users.filter((u) => {
@@ -142,8 +165,13 @@ export async function loadData(db: Db, scope: Scope, people: People = { show: 'a
     recipes,
     forecasts: forecasts.map(({ f, by }) => ({ id: f.id, productId: f.productId, batches: f.batches, customUnits: f.customUnits ?? null, date: f.targetDate, by: by ?? '—', houseId: f.houseId })),
     // People see the PO code (PO-2041); it is unique within the organization, so it doubles as the id.
-    pos: pos.map(({ po, by, receivedBy }) => ({
-      id: po.code,
+    // Until a number is issued the row's own id stands in for it.
+    pos: pos.map(({ po, by, receivedBy, issuedBy }) => ({
+      id: po.code ?? po.id,
+      key: po.id,
+      ...(po.code ? {} : { pending: true as const }),
+      issuedBy: issuedBy ?? undefined,
+      issuedOn: po.issuedOn ?? undefined,
       date: po.placedOn,
       status: po.status,
       received: po.receivedOn ?? undefined,
@@ -151,11 +179,14 @@ export async function loadData(db: Db, scope: Scope, people: People = { show: 'a
       by: by ?? '—',
       lines: poLines
         .filter(({ l }) => l.poId === po.id)
-        .map(({ l, by: lineBy }) => ({
+        .map(({ l, by: lineBy, closedBy }) => ({
           ing: l.ingredientId,
           packs: l.packs,
           qty: l.qty,
           ...(l.receivedQty != null ? { received: { qty: l.receivedQty, date: l.receivedOn ?? '', by: lineBy ?? '', note: l.receiveNote ?? '' } } : {}),
+          receipts: receiptsOf.get(`${l.poId}|${l.ingredientId}`) ?? [],
+          done: l.done,
+          ...(l.forceClosedOn ? { forceClosed: { date: l.forceClosedOn, by: closedBy ?? '', note: l.forceCloseNote ?? '' } } : {}),
         })),
     })),
     lastPoNo: Math.max(Number(poSeq?.max) || 0, orgRow?.lastRequestNo ?? 0),

@@ -9,6 +9,7 @@ import { downloadWorkbook, stockRows } from '@/lib/export';
 import { cap1, inputVal, num, qu } from '@/lib/format';
 import { useCurrentUser } from '@/lib/hooks';
 import { useModel } from '@/lib/model';
+import { requestLabel } from '@/lib/requests';
 import { useStore } from '@/lib/store';
 import type { Ingredient } from '@/lib/types';
 import { toast, useUI, type StockFilter } from '@/lib/ui';
@@ -265,13 +266,13 @@ function RequestTags({ i, canOpen }: { i: Ingredient; canOpen: boolean }) {
     <span className="req-tags tnum">
       {reqs.map((r) =>
         canOpen ? (
-          <button key={r.id} type="button" className="req-tag" onClick={() => openSheet('po', r.id)} aria-label={`${r.id}, ${qu(r.qty, i.unit)} of ${i.name} requested. View request`}>
-            <strong>{r.id}</strong>
+          <button key={r.id} type="button" className="req-tag" onClick={() => openSheet('po', r.id)} aria-label={`${requestLabel(r)}, ${qu(r.qty, i.unit)} of ${i.name} still to arrive. View request`}>
+            <strong>{requestLabel(r)}</strong>
             <span>{qu(r.qty, i.unit)}</span>
           </button>
         ) : (
           <span key={r.id} className="req-tag">
-            <strong>{r.id}</strong>
+            <strong>{requestLabel(r)}</strong>
             <span>{qu(r.qty, i.unit)}</span>
           </span>
         ),

@@ -2,6 +2,7 @@ import { SHOW_COST } from './config';
 import { num, round, today } from './format';
 import { useStore } from './store';
 import { batchMetrics, type ProductionTotals } from './production';
+import { lineBalance, lineReceipts, lineShort, requestLabel } from './requests';
 import type { Model } from './mrp';
 import type { Batch, PurchaseOrder } from './types';
 
@@ -54,7 +55,7 @@ export function stockRows(m: Model, only?: (id: string) => boolean): Row[] {
         Pack: i.packName,
         'In stock (in-hand)': round(num(i.inHand)),
         Pipeline: round(num(i.pipeline)),
-        'Purchase request': (i.requests ?? []).map((r) => r.id).join(', '),
+        'Purchase request': (i.requests ?? []).map(requestLabel).join(', '),
         'Quantity on request': round((i.requests ?? []).reduce((a, r) => a + r.qty, 0)),
         'In-hand + pipeline': round(total),
         'Par level': round(num(i.par)),
@@ -79,7 +80,8 @@ export function poItemRows(m: Model, pos: PurchaseOrder[]): Row[] {
     po.lines.map((l) => {
       const i = m.byId[l.ing];
       return {
-        'Request no.': po.id,
+        'Request no.': requestLabel(po),
+        'Number issued by': po.issuedBy ?? '',
         'Request status': po.status === 'Open' ? 'Open' : 'Closed',
         'Request date': po.date,
         'Requested by': po.by,
@@ -91,10 +93,15 @@ export function poItemRows(m: Model, pos: PurchaseOrder[]): Row[] {
         'Pack type': i?.packName ?? '',
         'Quantity requested': round(l.qty),
         'Quantity received': l.received ? round(l.received.qty) : '',
-        'Difference (received − requested)': l.received ? round(l.received.qty - l.qty) : '',
+        'Balance to receive': lineBalance(l),
+        'Difference (received − requested)': l.done ? round((l.received?.qty ?? 0) - l.qty) : '',
         Unit: i?.unit ?? '',
-        'Item status': l.received ? (l.received.qty < l.qty - 1e-9 ? 'Received short' : 'Received') : 'Awaiting delivery',
-        'Received date': l.received?.date ?? '',
+        'Item status': l.done ? (l.forceClosed ? 'Force closed' : lineShort(l) ? 'Received short' : 'Received') : l.received ? 'Partly received' : 'Awaiting delivery',
+        'GRN nos.': [...new Set(lineReceipts(l).map((r) => r.grn).filter(Boolean))].join(', '),
+        'Force closed date': l.forceClosed?.date ?? '',
+        'Force closed by': l.forceClosed?.by ?? '',
+        'Force close reason': l.forceClosed?.note ?? '',
+        'Last received date': l.received?.date ?? '',
         'Received by': l.received?.by ?? '',
         'Receiving note': l.received?.note ?? '',
         'Price per unit (Rs, current)': i ? r2(num(i.cost)) : '',
@@ -104,7 +111,28 @@ export function poItemRows(m: Model, pos: PurchaseOrder[]): Row[] {
   );
 }
 
-export const poSheets = (m: Model, pos: PurchaseOrder[]): ExportSheet[] => [{ name: 'Purchase Requests', rows: poItemRows(m, pos) }];
+/** One row per delivery: the GRN record. */
+export function grnRows(m: Model, pos: PurchaseOrder[]): Row[] {
+  return pos.flatMap((po) =>
+    po.lines.flatMap((l) =>
+      lineReceipts(l).map((r) => ({
+        'GRN no.': r.grn,
+        'Received date': r.date,
+        'Request no.': requestLabel(po),
+        Item: m.byId[l.ing]?.name ?? 'Deleted material',
+        'Quantity received': round(r.qty),
+        Unit: m.byId[l.ing]?.unit ?? '',
+        'Received by': r.by,
+        Note: r.note,
+      })),
+    ),
+  );
+}
+
+export const poSheets = (m: Model, pos: PurchaseOrder[]): ExportSheet[] => [
+  { name: 'Purchase Requests', rows: poItemRows(m, pos) },
+  { name: 'GRN record', rows: grnRows(m, pos) },
+];
 
 // ── Production ──────────────────────────────────────────────────────────────
 

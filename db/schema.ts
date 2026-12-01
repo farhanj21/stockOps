@@ -9,6 +9,7 @@ import {
   boolean,
   check,
   date,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -68,6 +69,7 @@ export const customRoles = pgTable(
     canStock: boolean('can_stock').notNull().default(false),
     canReceive: boolean('can_receive').notNull().default(false),
     canRequest: boolean('can_request').notNull().default(false),
+    canIssue: boolean('can_issue').notNull().default(false),
     canPlan: boolean('can_plan').notNull().default(false),
     canSetup: boolean('can_setup').notNull().default(false),
     canTeam: boolean('can_team').notNull().default(false),
@@ -321,8 +323,13 @@ export const purchaseOrders = pgTable(
     id: text('id').primaryKey(),
     organizationId: orgId(),
     houseId: houseId(),
-    /** Number shown to people, e.g. PO-2041. Unique within the organization. */
-    code: text('code').notNull(),
+    /**
+     * Number shown to people, e.g. PR-2041. Unique within the organization. Null until someone who may
+     * issue purchase request numbers (an Admin, or whoever an Admin assigned) gives it one.
+     */
+    code: text('code'),
+    issuedBy: text('issued_by').references(() => users.id),
+    issuedOn: date('issued_on', { mode: 'string' }),
     status: poStatusEnum('status').notNull().default('Open'),
     placedOn: date('placed_on', { mode: 'string' }).notNull(),
     receivedOn: date('received_on', { mode: 'string' }),
@@ -345,14 +352,43 @@ export const poLines = pgTable(
     packs: integer('packs').notNull(),
     qty: qty('qty').notNull(),
     position: integer('position').notNull().default(0),
-    /** What actually arrived for this item (null until it's received). Can be less or more than ordered. */
+    /** Total that has arrived so far over every delivery (null until the first one). Can end up more than ordered. */
     receivedQty: qty('received_qty'),
+    /** Nothing more is expected: fully received, or force closed. */
+    done: boolean('done').notNull().default(false),
+    /** Set when the balance was written off instead of received. */
+    forceClosedOn: date('force_closed_on', { mode: 'string' }),
+    forceClosedBy: text('force_closed_by').references(() => users.id),
+    forceCloseNote: text('force_close_note'),
+    /** The latest delivery; every delivery is in po_receipts. */
     receivedOn: date('received_on', { mode: 'string' }),
     receivedBy: text('received_by').references(() => users.id),
     /** Optional note from whoever received it, e.g. "2 bags damaged". */
     receiveNote: text('receive_note'),
   },
   (t) => [primaryKey({ columns: [t.poId, t.ingredientId] })],
+);
+
+/** One row per delivery of one item: an item can arrive in any number of parts, each with its GRN number. */
+export const poReceipts = pgTable(
+  'po_receipts',
+  {
+    id: text('id').primaryKey(),
+    poId: text('po_id').notNull(),
+    ingredientId: text('ingredient_id').notNull(),
+    qty: qty('qty').notNull(),
+    /** Goods received note number. Null only on deliveries recorded before GRN numbers were asked for. */
+    grnNo: text('grn_no'),
+    receivedOn: date('received_on', { mode: 'string' }),
+    receivedBy: text('received_by').references(() => users.id),
+    note: text('note'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({ name: 'po_receipts_line_fk', columns: [t.poId, t.ingredientId], foreignColumns: [poLines.poId, poLines.ingredientId] }).onDelete('cascade'),
+    index('po_receipts_line_idx').on(t.poId, t.ingredientId),
+    check('po_receipts_qty_positive', sql`${t.qty} > 0`),
+  ],
 );
 
 // ── Audit trail ─────────────────────────────────────────────────────────────

@@ -7,7 +7,7 @@ import { downloadWorkbook } from '@/lib/export';
 import { fmt, fmtDate, money, num, plural, today } from '@/lib/format';
 import { useShowCost } from '@/lib/hooks';
 import { useModel } from '@/lib/model';
-import { requestPeriods, requestsByDay, requestsByMonth, requestsIn, requestTotals, type RequestTotals } from '@/lib/requests';
+import { lineReceipts, requestLabel, requestPeriods, requestsByDay, requestsByMonth, requestsIn, requestTotals, type RequestTotals } from '@/lib/requests';
 import { toast, useUI } from '@/lib/ui';
 
 type Mode = 'day' | 'month' | 'year';
@@ -56,12 +56,13 @@ export function RequestSummary() {
       'Items pending': x.itemsPending,
     });
     const reqRows = involved.map((po) => ({
-      Request: po.id,
+      Request: requestLabel(po),
       Placed: po.date,
       'Raised by': po.by,
       Status: requestStatus(po).label,
       Items: po.lines.length,
       'Items received': po.lines.filter((l) => l.received).length,
+      'GRN nos.': [...new Set(po.lines.flatMap((l) => lineReceipts(l).map((r) => r.grn)).filter(Boolean))].join(', '),
       ...(SHOW_COST ? { 'Value (Rs)': r2(po.lines.reduce((a, l) => a + l.qty * price(l.ing), 0)) } : {}),
       Closed: po.received ?? '',
     }));
@@ -166,9 +167,9 @@ export function RequestSummary() {
               {involved.map((po) => {
                 const st = requestStatus(po);
                 return (
-                  <button key={po.id} type="button" className="row compact" onClick={() => useUI.getState().openSheet('po', po.id)} aria-label={`${po.id}, view details`}>
+                  <button key={po.id} type="button" className="row compact" onClick={() => useUI.getState().openSheet('po', po.id)} aria-label={`${requestLabel(po)}, view details`}>
                     <span className="row-main">
-                      <span className="row-title">{po.id}</span>
+                      <span className="row-title">{requestLabel(po)}</span>
                       <span className="row-sub tnum">
                         Placed {fmtDate(po.date)} · {po.by} · {plural(po.lines.length, 'item')}
                         {SHOW_COST && ` · ${money(po.lines.reduce((a, l) => a + l.qty * price(l.ing), 0))}`}

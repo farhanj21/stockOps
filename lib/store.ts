@@ -64,9 +64,13 @@ interface StoreState {
   /** Save typed edits that are still waiting, then resolve once the server has them. */
   settle: () => Promise<void>;
 
-  createPO: (lines: { ingredientId: string; packs: number }[]) => Promise<{ id: string; lines: number } | null>;
-  receivePO: (id: string) => Promise<boolean>;
-  receivePOLine: (id: string, ingredientId: string, qty: number, note: string, date?: string) => Promise<{ closed: boolean } | null>;
+  /** `number`: the request number to issue, only from people who may issue numbers. */
+  createPO: (lines: { ingredientId: string; packs: number }[], number?: string) => Promise<{ id: string; lines: number; pending: boolean } | null>;
+  issueRequestNo: (id: string, number: string) => Promise<{ id: string } | null>;
+  receivePO: (id: string, delivery: { grn: string; date?: string }) => Promise<boolean>;
+  receivePOLine: (id: string, ingredientId: string, qty: number, delivery: { grn: string; date?: string; note?: string }) => Promise<{ closed: boolean; balance: number } | null>;
+  /** Write off what hasn't arrived, for one item or (null) the whole request. */
+  forceClosePO: (id: string, ingredientId: string | null, note?: string) => Promise<{ closed: boolean } | null>;
   deletePO: (id: string) => Promise<boolean>;
 }
 
@@ -289,9 +293,11 @@ export const useStore = create<StoreState>()((set, get) => {
       await Promise.all([...saving]);
     },
 
-    createPO: (lines) => send(() => api.createPO(lines)),
-    receivePO: async (id) => (await send(() => api.receivePO(id))) !== null,
-    receivePOLine: (id, ingredientId, qty, note, date) => send(() => api.receivePOLine(id, ingredientId, qty, note, date)),
+    createPO: (lines, number) => send(() => api.createPO(lines, number)),
+    issueRequestNo: (id, number) => send(() => api.issueRequestNo(id, number)),
+    receivePO: async (id, delivery) => (await send(() => api.receivePO(id, delivery))) !== null,
+    receivePOLine: (id, ingredientId, qty, delivery) => send(() => api.receivePOLine(id, ingredientId, qty, delivery)),
+    forceClosePO: (id, ingredientId, note) => send(() => api.forceClosePO(id, ingredientId, note)),
     deletePO: async (id) => (await send(() => api.deletePO(id))) !== null,
   };
 });

@@ -113,6 +113,13 @@
       "when": 1795858803756,
       "tag": "0015_projection_request_access",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796144863246,
+      "tag": "0016_receipts_grn_issue",
+      "breakpoints": true
     }
   ]
 }

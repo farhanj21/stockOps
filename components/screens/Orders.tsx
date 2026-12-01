@@ -2,11 +2,12 @@
 
 import { useState } from 'react';
 import { Icon } from '@/components/Icon';
-import { receivedText, requestStatus } from '@/components/sheets/PoSheet';
+import { PrNumberField, receivedText, requestStatus } from '@/components/sheets/PoSheet';
 import { downloadWorkbook, poSheets } from '@/lib/export';
 import { fmt, fmtDate, inputVal, money, num, plural, qu } from '@/lib/format';
 import { useCurrentUser, useShowCost } from '@/lib/hooks';
 import { useModel } from '@/lib/model';
+import { lineReceipts, lineShort, requestLabel } from '@/lib/requests';
 import { useStore } from '@/lib/store';
 import type { Ingredient, Num, PoLine } from '@/lib/types';
 import { toast, useUI, type OrdersTab } from '@/lib/ui';
@@ -64,6 +65,9 @@ function Requests() {
   const extra = useUI((s) => s.poExtra);
   const setUI = useUI((s) => s.set);
   const createPO = useStore((s) => s.createPO);
+  // People who issue request numbers give this one its number now; null = the next in sequence.
+  const [typedNo, setTypedNo] = useState<string | null>(null);
+  const prNo = typedNo ?? m.nextPoId;
 
   // The draft order: every suggestion (tickable) plus anything added by hand, each with an editable pack count.
   const suggestedIds = new Set(m.suggestions.map((x) => x.i.id));
@@ -100,11 +104,12 @@ function Requests() {
   async function create() {
     if (!toOrder.length || busy) return;
     setBusy('create');
-    const po = await createPO(toOrder.map((l) => ({ ingredientId: l.i.id, packs: Math.floor(num(l.packs)) })));
+    const po = await createPO(toOrder.map((l) => ({ ingredientId: l.i.id, packs: Math.floor(num(l.packs)) })), perms.issue && typedNo !== null ? typedNo : undefined);
     setBusy(null);
     if (!po) return;
     setUI({ poExcluded: {}, poPacks: {}, poExtra: [] });
-    toast(`${po.id} created · ${plural(po.lines, 'item')} added to pipeline.`);
+    setTypedNo(null);
+    toast(po.pending ? `Request sent · ${plural(po.lines, 'item')} added to pipeline. Its number is still to be issued.` : `${po.id} created · ${plural(po.lines, 'item')} added to pipeline.`);
   }
 
   return (
@@ -168,8 +173,15 @@ function Requests() {
               </span>
               {SHOW_COST && <span style={{ color: 'var(--strong)' }}>{money(poCost)}</span>}
             </div>
-            <button type="button" className="btn btn-primary btn-lg" disabled={!toOrder.length || !!busy} onClick={create}>
-              {busy === 'create' ? 'Creating…' : `Create ${m.nextPoId}`}
+            {perms.issue ? (
+              <PrNumberField value={prNo} onChange={setTypedNo} />
+            ) : (
+              <div className="subtle" style={{ fontSize: 12 }}>
+                An Admin, or the person an Admin assigned, issues the request number.
+              </div>
+            )}
+            <button type="button" className="btn btn-primary btn-lg" disabled={!toOrder.length || !!busy || (perms.issue && !prNo.trim())} onClick={create}>
+              {busy === 'create' ? 'Creating…' : perms.issue ? `Create ${prNo}` : 'Submit request'}
             </button>
           </div>
           )}
@@ -181,7 +193,10 @@ function Requests() {
               <h2 className="eyebrow" style={{ margin: 0 }}>
                 Awaiting delivery
               </h2>
-              <span className="sec-meta">{plural(m.openPOs.length, 'request')}</span>
+              <span className="sec-meta">
+                {plural(m.openPOs.length, 'request')}
+                {m.openPOs.some((po) => po.pending) && ` · ${m.openPOs.filter((po) => po.pending).length} without a number`}
+              </span>
             </div>
             <div className="col" style={{ gap: 10 }}>
               {m.openPOs.map((po) => {
@@ -189,8 +204,8 @@ function Requests() {
                 return (
                 <div key={po.id} className="card pad">
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                    <button type="button" className="btn-link serif" style={{ fontSize: 19, color: 'var(--strong)' }} onClick={() => openPo(po.id)} aria-label={`${po.id}, view details`}>
-                      {po.id}
+                    <button type="button" className="btn-link serif" style={{ fontSize: 19, color: 'var(--strong)' }} onClick={() => openPo(po.id)} aria-label={`${requestLabel(po)}, view details`}>
+                      {requestLabel(po)}
                       <Icon name="chevronRight" size={14} color="var(--subtle)" />
                     </button>
                     <span className={`pill xs ${st.tone}`}>{st.label}</span>
@@ -203,25 +218,29 @@ function Requests() {
                       <div key={l.ing} className="po-line">
                         <span className="min0">
                           {lineName(l)}
-                          {l.received && (
+                          {receivedText(l, lineUnit(l)) && (
                             <span className={`subtle tnum`} style={{ display: 'block', fontSize: 11 }}>
-                              ✓ {receivedText(l, lineUnit(l))}
-                              {l.received.date && ` · ${fmtDate(l.received.date)}`}
-                              {l.received.by && ` · ${l.received.by}`}
+                              {l.done ? '✓ ' : ''}
+                              {receivedText(l, lineUnit(l))}
+                              {lineReceipts(l).some((r) => r.grn) && ` · GRN ${[...new Set(lineReceipts(l).map((r) => r.grn).filter(Boolean))].join(', ')}`}
+                              {l.received?.date && ` · ${fmtDate(l.received.date)}`}
+                              {l.received?.by && ` · ${l.received.by}`}
                             </span>
                           )}
                         </span>
-                        <span className="tnum" style={{ fontWeight: 700, color: l.received ? 'var(--subtle)' : undefined }}>
+                        <span className="tnum" style={{ fontWeight: 700, color: l.done ? 'var(--subtle)' : undefined }}>
                           {lineQty(l)}
                         </span>
                       </div>
                     ))}
                   </div>
                   <button type="button" className="btn btn-outline" style={{ width: '100%', height: 46, marginTop: 10 }} onClick={() => openPo(po.id)}>
-                    {perms.receive ? (
+                    {po.pending && perms.issue ? (
+                      'Issue number'
+                    ) : perms.receive && !po.pending ? (
                       <>
                         <Icon name="check" size={14} stroke={2.5} color="var(--ok)" />
-                        Receive items
+                        {po.lines.some((l) => l.received) ? 'Receive balance' : 'Receive items'}
                       </>
                     ) : (
                       'View request'
@@ -234,7 +253,7 @@ function Requests() {
             {!m.openPOs.length && (
               <div className="empty">
                 <div className="empty-t">No open requests</div>
-                <div className="empty-s">New purchase requests stay here until every item is received.</div>
+                <div className="empty-s">New purchase requests stay here until every item is fully received or force closed.</div>
               </div>
             )}
           </section>
@@ -267,7 +286,7 @@ function ReceivedHistory() {
   const rows = all.filter(
     (po) =>
       (!month || (po.received ?? po.date).startsWith(month)) &&
-      (!needle || po.id.toLowerCase().includes(needle) || po.lines.some((l) => m.byId[l.ing]?.name.toLowerCase().includes(needle))),
+      (!needle || po.id.toLowerCase().includes(needle) || po.lines.some((l) => m.byId[l.ing]?.name.toLowerCase().includes(needle) || lineReceipts(l).some((r) => r.grn.toLowerCase().includes(needle)))),
   );
   const shownRows = rows.slice(0, limit);
 
@@ -294,7 +313,7 @@ function ReceivedHistory() {
           <input
             className="input"
             type="search"
-            placeholder="Request no. or material"
+            placeholder="Request no., GRN # or material"
             aria-label="Search closed requests"
             value={q}
             onChange={(e) => {
@@ -329,12 +348,12 @@ function ReceivedHistory() {
                 {plural(po.lines.length, 'item')} · closed {fmtDate(po.received)}
                 {po.receivedBy ? ` by ${po.receivedBy}` : ''}
                 {(() => {
-                  const short = po.lines.filter((l) => l.received && l.received.qty < l.qty - 1e-9).length;
+                  const short = po.lines.filter(lineShort).length;
                   return short ? ` · ${short} short` : '';
                 })()}
               </span>
             </span>
-            <span className="pill xs ok">Closed</span>
+            <span className={`pill xs ${requestStatus(po).tone}`}>{requestStatus(po).label}</span>
             <Icon name="chevronRight" size={14} color="var(--subtle)" />
           </button>
         ))}

@@ -1,5 +1,6 @@
 import { fmt, num, round } from './format';
 import { batchFactor, scaledQty } from './production';
+import { requestSeq } from './requests';
 import type { Data, Ingredient, Product } from './types';
 
 export interface Capacity {
@@ -161,7 +162,7 @@ export function buildModel(d: Data) {
   const openPOs = d.pos.filter((p) => p.status === 'Open');
   const receivedPOs = d.pos.filter((p) => p.status === 'Received');
   // New purchase requests are numbered PR-…; older records keep their PO-… numbers.
-  const nextPoId = 'PR-' + (Math.max(2039, d.lastPoNo ?? 0, ...d.pos.map((p) => parseInt(String(p.id).replace(/\D/g, ''), 10) || 0)) + 1);
+  const nextPoId = 'PR-' + (Math.max(2039, d.lastPoNo ?? 0, ...d.pos.map((p) => requestSeq(p.id))) + 1);
 
   return {
     data: d,
