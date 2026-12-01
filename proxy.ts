@@ -16,8 +16,9 @@ export function proxy(req: NextRequest) {
 }
 
 export const config = {
-  // Pages only: skip API routes, build assets, icons, the share image, the manifest, robots.txt and the service worker.
+  // Pages only: skip API routes, build assets, icons, link-preview images (at any depth, e.g. /signin/opengraph-image-…),
+  // the manifest, robots.txt and the service worker.
   matcher: [
-    '/((?!api|_next/static|_next/image|icon|apple-icon|opengraph-image|manifest.webmanifest|robots.txt|sw.js|favicon.ico).*)',
+    '/((?!api|_next/static|_next/image|icon|apple-icon|.*opengraph-image|.*twitter-image|manifest.webmanifest|robots.txt|sw.js|favicon.ico).*)',
   ],
 };

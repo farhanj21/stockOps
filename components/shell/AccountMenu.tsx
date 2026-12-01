@@ -8,6 +8,7 @@ import { ThemeSwitch } from '@/components/ThemeSwitch';
 import { initialsOf } from '@/lib/format';
 import { useCurrentUser, useGo, useHouses } from '@/lib/hooks';
 import { promptInstall, useInstallMode } from '@/lib/install';
+import { share } from '@/lib/share';
 import { useStore } from '@/lib/store';
 import { confirmDialog, toast, useUI } from '@/lib/ui';
 
@@ -61,6 +62,17 @@ export function AccountMenu({ variant }: { variant: 'sidebar' | 'header' }) {
         if (installMode === 'ios') return setDialog('install');
         if (await promptInstall()) toast('StockOps installed. Open it from your home screen.');
       }),
+    },
+    {
+      icon: 'share',
+      label: 'Share StockOps',
+      onClick: run(() =>
+        void share({
+          title: 'StockOps',
+          text: org ? `Sign in to ${org.name} on StockOps.` : 'Sign in to StockOps.',
+          url: '/signin',
+        }),
+      ),
     },
     {
       icon: 'box',

@@ -8,6 +8,7 @@ import { Logo } from '@/components/Logo';
 import { initialsOf } from '@/lib/format';
 import { useCurrentUser, useHouses } from '@/lib/hooks';
 import { generatePassword } from '@/lib/password-gen';
+import { share } from '@/lib/share';
 import { applyOverrides, impliedOn, isAdminRole, NO_PERMS, PERM_INFO, PERM_KEYS, REQUEST_ACCESS_LABEL, roleSummary, withImplied, type Perms, type RequestAccess } from '@/lib/roles';
 import { useStore } from '@/lib/store';
 import type { ProductionHouse, RoleDef, User } from '@/lib/types';
@@ -470,6 +471,14 @@ function Credentials({ name, username, password, onDone }: { name: string; usern
         >
           <Icon name="copy" size={15} />
           Copy
+        </button>
+        <button
+          type="button"
+          className="btn btn-outline"
+          onClick={() => void share({ title: 'StockOps sign-in', text: `${text}\nSign in at:`, url: '/signin' })}
+        >
+          <Icon name="share" size={15} />
+          Share
         </button>
         <button type="button" className="btn-link" style={{ fontSize: 13, padding: '0 8px' }} onClick={onDone}>
           Done
