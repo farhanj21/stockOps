@@ -7,6 +7,8 @@ import { fmt, inputVal, money, num, plural, qu, round } from '@/lib/format';
 import { useCurrentUser, useGo, useHouses, useShowCost } from '@/lib/hooks';
 import { packTxt, useModel } from '@/lib/model';
 import { projectionLines } from '@/lib/projection';
+import { PrNumberField } from '@/components/sheets/PoSheet';
+import { requestLabel } from '@/lib/requests';
 import { useStore } from '@/lib/store';
 import { confirmDialog, toast, useUI } from '@/lib/ui';
 
@@ -28,6 +30,9 @@ export function MaterialOrdering() {
   const openSheet = useUI((s) => s.openSheet);
   const [busy, setBusy] = useState(false);
   const canGenerate = perms.request;
+  // People who issue request numbers give this one its number now; null = the next in sequence.
+  const [typedNo, setTypedNo] = useState<string | null>(null);
+  const prNo = typedNo ?? m.nextPoId;
 
   const products = m.data.products;
   const lines = projectionLines(m.data);
@@ -42,10 +47,11 @@ export function MaterialOrdering() {
     // Kg typed a moment ago is saved first, and the request is worked out from what was saved.
     await settle();
     const final = projectionLines(useStore.getState().data).filter((l) => l.packs > 0);
-    const po = final.length ? await createPO(final.map((l) => ({ ingredientId: l.i.id, packs: l.packs }))) : null;
+    const po = final.length ? await createPO(final.map((l) => ({ ingredientId: l.i.id, packs: l.packs })), perms.issue && typedNo !== null ? typedNo : undefined) : null;
     setBusy(false);
     if (!po) return;
-    toast(`${po.id} created · ${plural(po.lines, 'item')} for the projection.`, { label: 'View', fn: () => openSheet('po', po.id) });
+    setTypedNo(null);
+    toast(po.pending ? `Request sent · ${plural(po.lines, 'item')} for the projection. Its number is still to be issued.` : `${po.id} created · ${plural(po.lines, 'item')} for the projection.`, { label: 'View', fn: () => openSheet('po', po.id) });
   }
 
   async function clear() {
@@ -68,7 +74,7 @@ export function MaterialOrdering() {
           'Total requirement': l.need,
           'In-hand': round(l.inHand),
           'Purchase request': round(l.onRequest),
-          'PR no.': (l.i.requests ?? []).map((r) => r.id).join(', '),
+          'PR no.': (l.i.requests ?? []).map(requestLabel).join(', '),
           'Pipeline stock': l.pipeline,
           'Net to request': l.net,
           'Pack size': num(l.i.pack),
@@ -197,7 +203,7 @@ export function MaterialOrdering() {
                           <>
                             {qu(l.onRequest, l.i.unit)}
                             <span className="subtle" style={{ display: 'block', fontSize: 11 }}>
-                              {(l.i.requests ?? []).map((r) => r.id).join(', ')}
+                              {(l.i.requests ?? []).map(requestLabel).join(', ')}
                             </span>
                           </>
                         ) : (
@@ -233,9 +239,10 @@ export function MaterialOrdering() {
                 <span>{toRequest.length ? `${plural(toRequest.length, 'item')} to request` : 'Everything is covered — nothing to request'}</span>
                 {SHOW_COST && toRequest.length > 0 && <span style={{ color: 'var(--strong)' }}>{money(cost)}</span>}
               </div>
+              {canGenerate && perms.issue && <PrNumberField value={prNo} onChange={setTypedNo} />}
               {canGenerate && (
-                <button type="button" className="btn btn-primary btn-lg" disabled={!toRequest.length || busy} onClick={() => void generate()}>
-                  {busy ? 'Creating…' : `Generate ${m.nextPoId}`}
+                <button type="button" className="btn btn-primary btn-lg" disabled={!toRequest.length || busy || (perms.issue && !prNo.trim())} onClick={() => void generate()}>
+                  {busy ? 'Creating…' : perms.issue ? `Generate ${prNo}` : 'Generate request'}
                 </button>
               )}
             </div>

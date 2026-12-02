@@ -19,6 +19,8 @@ export interface Perms {
   receive: boolean;
   /** Raise new purchase requests. */
   request: boolean;
+  /** Issue the number of a purchase request. Only an Admin gives this to someone. */
+  issue: boolean;
   /** Forecast batches and log production runs. */
   plan: boolean;
   /** Products, recipes, materials, costs and par levels. */
@@ -31,12 +33,12 @@ export interface Perms {
   calc: boolean;
 }
 
-export const PERM_KEYS: (keyof Perms)[] = ['viewStock', 'stock', 'viewOrders', 'request', 'receive', 'viewPlan', 'plan', 'setup', 'team', 'costs', 'calc'];
+export const PERM_KEYS: (keyof Perms)[] = ['viewStock', 'stock', 'viewOrders', 'request', 'issue', 'receive', 'viewPlan', 'plan', 'setup', 'team', 'costs', 'calc'];
 
 /** The view-only permissions, and the change permissions that include each of them. */
 export const VIEW_IMPLIED_BY: Partial<Record<keyof Perms, (keyof Perms)[]>> = {
   viewStock: ['stock'],
-  viewOrders: ['request', 'receive'],
+  viewOrders: ['request', 'issue', 'receive'],
   viewPlan: ['plan'],
 };
 
@@ -58,6 +60,7 @@ export const PERM_INFO: Record<keyof Perms, { label: string; desc: string }> = {
   stock: { label: 'Count stock', desc: 'Change in-hand and pipeline quantities, import stock sheets' },
   receive: { label: 'Receive deliveries', desc: 'Receive items on purchase requests, one by one' },
   request: { label: 'Raise requests', desc: 'Raise new purchase requests for materials' },
+  issue: { label: 'Issue PR numbers', desc: 'Give purchase requests their number. Only an Admin can assign this' },
   plan: { label: 'Production', desc: 'Plan batches and log batches made' },
   setup: { label: 'Setup', desc: 'Products, recipes, materials, costs and par levels' },
   team: { label: 'Team & roles', desc: 'Add or remove people, change roles, organization name and logo' },
@@ -65,14 +68,14 @@ export const PERM_INFO: Record<keyof Perms, { label: string; desc: string }> = {
   calc: { label: 'Batch calculator', desc: "Work out each material's quantity for any batch size, and export it" },
 };
 
-export const NO_PERMS: Perms = { viewStock: false, viewOrders: false, viewPlan: false, stock: false, receive: false, request: false, plan: false, setup: false, team: false, costs: false, calc: false };
+export const NO_PERMS: Perms = { viewStock: false, viewOrders: false, viewPlan: false, stock: false, receive: false, request: false, issue: false, plan: false, setup: false, team: false, costs: false, calc: false };
 
 const SEE_ALL = { viewStock: true, viewOrders: true, viewPlan: true };
 
 export const PERMS: Record<Role, Perms> = {
-  Admin: { ...SEE_ALL, stock: true, receive: true, request: true, plan: true, setup: true, team: true, costs: true, calc: true },
-  Warehouse: { ...SEE_ALL, stock: true, receive: true, request: true, plan: false, setup: false, team: false, costs: false, calc: false },
-  Production: { ...SEE_ALL, stock: false, receive: false, request: false, plan: true, setup: false, team: false, costs: false, calc: true },
+  Admin: { ...SEE_ALL, stock: true, receive: true, request: true, issue: true, plan: true, setup: true, team: true, costs: true, calc: true },
+  Warehouse: { ...SEE_ALL, stock: true, receive: true, request: true, issue: false, plan: false, setup: false, team: false, costs: false, calc: false },
+  Production: { ...SEE_ALL, stock: false, receive: false, request: false, issue: false, plan: true, setup: false, team: false, costs: false, calc: true },
 };
 
 /**

@@ -14,8 +14,9 @@ import { num, qu, round } from '@/lib/format';
 import { planImport, type ImportRow } from '@/lib/import-plan';
 import { buildModel } from '@/lib/mrp';
 import { batchFactor, normBatchNo, producedKg, scaledQty, totalUnits, unitWeightG } from '@/lib/production';
-import { isAdminRole, isBuiltInRole, overridesFrom, ROLES, withImplied, type Perms, type RequestAccess } from '@/lib/roles';
+import { applyOverrides, isAdminRole, isBuiltInRole, overridesFrom, PERMS, ROLES, withImplied, type Perms, type RequestAccess } from '@/lib/roles';
 import type { MaterialKind, Role } from '@/lib/types';
+import { REQUEST_NO_RE, requestSeq } from '@/lib/requests';
 import { can, inHouse, isAdmin, plantToday, requireAdmin, requireHouse, requirePerm, resolveHouse, resolveRole, type Actor } from './actor';
 import { AppError, isUniqueViolation } from './errors';
 import { hashPassword, verifyPassword } from './password';
@@ -202,6 +203,11 @@ async function ownMember(tx: Db | Tx, actor: Actor, userId: string) {
   return u;
 }
 
+/** Who issues purchase request numbers is an Admin's decision: nobody else gives that permission or takes it away. */
+function assertMayAssignIssue(actor: Actor, before: boolean, after: boolean) {
+  if (before !== after && !isAdmin(actor)) throw new AppError('Only an Admin decides who issues purchase request numbers.', 'forbidden');
+}
+
 /** Admins work in every production house, so only an Admin can make someone else one. */
 function assertMayGiveRole(actor: Actor, role: { role: Role; customRoleId: string | null }) {
   if (actor.houseId && !isAdmin(actor) && role.role === 'Admin' && !role.customRoleId) {
@@ -213,14 +219,14 @@ function assertMayGiveRole(actor: Actor, role: { role: Role; customRoleId: strin
  * Turn a role id from the client (a built-in name or a custom role id) into what the users row stores.
  * Custom-role users keep a least-privilege built-in role underneath, used only if the custom role disappears.
  */
-async function roleColumns(tx: Db | Tx, actor: Actor, roleId: string): Promise<{ role: Role; customRoleId: string | null; name: string }> {
-  if (isBuiltInRole(roleId)) return { role: roleId, customRoleId: null, name: roleId };
+async function roleColumns(tx: Db | Tx, actor: Actor, roleId: string): Promise<{ role: Role; customRoleId: string | null; name: string; issue: boolean }> {
+  if (isBuiltInRole(roleId)) return { role: roleId, customRoleId: null, name: roleId, issue: PERMS[roleId].issue };
   const [r] = await tx
-    .select({ id: t.customRoles.id, name: t.customRoles.name })
+    .select({ id: t.customRoles.id, name: t.customRoles.name, issue: t.customRoles.canIssue })
     .from(t.customRoles)
     .where(and(eq(t.customRoles.id, roleId), eq(t.customRoles.organizationId, actor.organizationId)));
   if (!r) throw new AppError('That role no longer exists. Pick another.', 'not_found');
-  return { role: 'Production', customRoleId: r.id, name: r.name };
+  return { role: 'Production', customRoleId: r.id, name: r.name, issue: r.issue };
 }
 
 /**
@@ -232,6 +238,7 @@ export async function createMember(db: Db, actor: Actor, input: { name: string; 
   requirePerm(actor, 'team');
   const role = await roleColumns(db, actor, input.roleId);
   assertMayGiveRole(actor, role);
+  assertMayAssignIssue(actor, false, role.issue);
   const username = input.username.trim().toLowerCase();
   const email = input.email?.trim().toLowerCase() || null;
   await assertLoginFree(db, username, email);
@@ -273,6 +280,9 @@ export async function setMemberRole(db: Db, actor: Actor, userId: string, roleId
     if (u.id === actor.userId && roleId !== actor.roleId) throw new AppError("You can't change your own role. Ask another Admin.", 'conflict');
     const cols = await roleColumns(tx, actor, roleId);
     assertMayGiveRole(actor, cols);
+    // A new role also drops what was set for this person alone, which may be who issues request numbers.
+    const [custom] = u.customRoleId ? await tx.select().from(t.customRoles).where(eq(t.customRoles.id, u.customRoleId)) : [];
+    assertMayAssignIssue(actor, resolveRole(u.role, custom ?? null, u.permOverrides).perms.issue, cols.issue);
     // Their open sessions pick the new role up on their next request. A new role starts clean:
     // permissions changed for this person under the old role are dropped.
     await tx.update(t.users).set({ role: cols.role, customRoleId: cols.customRoleId, permOverrides: {} }).where(eq(t.users.id, userId));
@@ -292,6 +302,7 @@ export async function setMemberPerms(db: Db, actor: Actor, userId: string, perms
     if (u.id === actor.userId) throw new AppError("You can't change your own permissions. Ask another Admin.", 'conflict');
     const [custom] = u.customRoleId ? await tx.select().from(t.customRoles).where(eq(t.customRoles.id, u.customRoleId)) : [];
     const base = resolveRole(u.role, custom ?? null).perms;
+    assertMayAssignIssue(actor, applyOverrides(base, u.permOverrides).issue, perms.issue);
     const permOverrides = overridesFrom(base, perms);
     await tx.update(t.users).set({ permOverrides }).where(eq(t.users.id, userId));
     return { name: u.name, changed: Object.keys(permOverrides).length };
@@ -436,7 +447,7 @@ export async function switchHouse(db: Db, actor: Actor, houseId: string) {
 
 // ── Custom roles ────────────────────────────────────────────────────────────
 
-const permColumns = (p: Perms) => ({ canViewStock: p.viewStock, canViewOrders: p.viewOrders, canViewPlan: p.viewPlan, canStock: p.stock, canReceive: p.receive, canRequest: p.request, canPlan: p.plan, canSetup: p.setup, canTeam: p.team, canCosts: p.costs, canCalc: p.calc });
+const permColumns = (p: Perms) => ({ canViewStock: p.viewStock, canViewOrders: p.viewOrders, canViewPlan: p.viewPlan, canStock: p.stock, canReceive: p.receive, canRequest: p.request, canIssue: p.issue, canPlan: p.plan, canSetup: p.setup, canTeam: p.team, canCosts: p.costs, canCalc: p.calc });
 
 /** Role names are unique per organization (ignoring case) and can't reuse a built-in name. */
 async function assertRoleNameFree(tx: Db | Tx, actor: Actor, name: string, exceptId?: string) {
@@ -466,6 +477,7 @@ async function ownRole(tx: Db | Tx, actor: Actor, roleId: string) {
 
 export async function createRole(db: Db, actor: Actor, input: { name: string; perms: Perms }) {
   requireOrgTeam(actor);
+  assertMayAssignIssue(actor, false, input.perms.issue);
   const perms = withImplied(input.perms);
   const name = input.name.trim();
   const id = newId('role');
@@ -480,7 +492,8 @@ export async function updateRole(db: Db, actor: Actor, roleId: string, input: { 
   requireOrgTeam(actor);
   const name = input.name.trim();
   await db.transaction(async (tx) => {
-    await ownRole(tx, actor, roleId);
+    const before = await ownRole(tx, actor, roleId);
+    assertMayAssignIssue(actor, before.canIssue, input.perms.issue);
     await assertRoleNameFree(tx, actor, name, roleId);
     // Don't let someone lock themselves out of this screen.
     if (roleId === actor.roleId && !input.perms.team) {
@@ -1095,8 +1108,10 @@ export async function deleteBatch(db: Db, actor: Actor, id: string): Promise<{ b
 }
 
 // ── Purchase requests (Admin/Warehouse raise and receive; only Admin deletes) ─
-// Stored as purchase orders. Raising one adds its quantities to pipeline; each item is received
-// separately with what actually arrived, which moves it from pipeline into in-hand.
+// Stored as purchase orders. Raising one adds its quantities to pipeline. An Admin, or whoever an
+// Admin assigned, issues its number; from then on each item is received in as many deliveries as it
+// takes (each with its GRN number), moving from pipeline into in-hand, until it is fully received
+// or its balance is force closed.
 
 export interface PoLineInput {
   ingredientId: string;
@@ -1107,9 +1122,14 @@ export interface PoLineInput {
 /**
  * Raise a purchase order with any materials and pack counts the user chose, suggested or not.
  * Quantities and costs come from each material's saved pack size, never from the client.
+ * `number` is the request number to issue (the next one in sequence when left out), only for people
+ * who may issue numbers. For everyone else the request waits for its number.
  */
-export async function createPO(db: Db, actor: Actor, input: PoLineInput[]) {
+export async function createPO(db: Db, actor: Actor, input: PoLineInput[], number?: string | null): Promise<{ id: string; lines: number; pending: boolean }> {
   requirePerm(actor, 'request');
+  // People who issue numbers give theirs one straight away; everyone else's waits for them.
+  const issues = can(actor, 'issue');
+  if (number) requirePerm(actor, 'issue');
   const packsById = new Map<string, number>();
   for (const l of input) {
     if (!Number.isInteger(l.packs) || l.packs < 1) throw new AppError('Request at least one whole pack per item.');
@@ -1120,9 +1140,10 @@ export async function createPO(db: Db, actor: Actor, input: PoLineInput[]) {
   for (let attempt = 0; ; attempt++) {
     try {
       return await db.transaction(async (tx) => {
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'po:' + actor.organizationId}))`);
-        const m = buildModel(await loadData(tx as unknown as Db, actor, { show: 'self' }));
-        const code = m.nextPoId;
+        await lockRequestNumbers(tx, actor);
+        let code: string | null = null;
+        if (number) code = await freeRequestNo(tx, actor, number);
+        else if (issues) code = buildModel(await loadData(tx as unknown as Db, actor, { show: 'self' })).nextPoId;
         const id = newId('po');
         const rows: { ing: Ingredient; packs: number; qty: number }[] = [];
         for (const [ingredientId, packs] of packsById) {
@@ -1130,22 +1151,63 @@ export async function createPO(db: Db, actor: Actor, input: PoLineInput[]) {
           if (ing.kind === 'utility') throw new AppError(`${ing.name} is a utility and isn't requested.`);
           rows.push({ ing, packs, qty: round(packs * ing.pack) });
         }
-        await tx.insert(t.purchaseOrders).values({ id, organizationId: actor.organizationId, houseId: actor.houseId, code, status: 'Open', placedOn: plantToday(), createdBy: actor.userId });
+        await tx.insert(t.purchaseOrders).values({ id, organizationId: actor.organizationId, houseId: actor.houseId, code, status: 'Open', placedOn: plantToday(), createdBy: actor.userId, ...(code ? { issuedBy: actor.userId, issuedOn: plantToday() } : {}) });
         await tx.insert(t.poLines).values(rows.map((r, position) => ({ poId: id, ingredientId: r.ing.id, packs: r.packs, qty: r.qty, position })));
-        for (const r of rows) await writeStock(tx, actor, r.ing, 'pipeline', r.ing.pipeline + r.qty, 'po_created', code);
-        // Remember the number so it's never handed out again, even if this request is deleted.
-        const no = parseInt(code.replace(/\D/g, ''), 10) || 0;
-        await tx
-          .update(t.organizations)
-          .set({ lastRequestNo: sql`greatest(${t.organizations.lastRequestNo}, ${no})` })
-          .where(eq(t.organizations.id, actor.organizationId));
-        return { id: code, lines: rows.length };
+        for (const r of rows) await writeStock(tx, actor, r.ing, 'pipeline', r.ing.pipeline + r.qty, 'po_created', code ?? id);
+        if (code) await rememberRequestNo(tx, actor, code);
+        return { id: code ?? id, lines: rows.length, pending: !code };
       });
     } catch (e) {
       if (attempt < 2 && isUniqueViolation(e)) continue;
       throw e;
     }
   }
+}
+
+const lockRequestNumbers = (tx: Tx, actor: Actor) => tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'po:' + actor.organizationId}))`);
+
+/** Remember a number so it's never suggested again, even if its request is deleted. */
+async function rememberRequestNo(tx: Tx, actor: Actor, code: string) {
+  await tx
+    .update(t.organizations)
+    .set({ lastRequestNo: sql`greatest(${t.organizations.lastRequestNo}, ${requestSeq(code)})` })
+    .where(eq(t.organizations.id, actor.organizationId));
+}
+
+/** Tidy a typed request number and check nobody in the organization used it before, deleted requests included. */
+async function freeRequestNo(tx: Tx, actor: Actor, typed: string) {
+  const code = typed.trim().toUpperCase();
+  if (!REQUEST_NO_RE.test(code)) throw new AppError('Use letters, numbers, spaces and - / . for the request number (up to 40).', 'invalid', { number: 'Use letters, numbers and - / .' });
+  const [taken] = await tx
+    .select({ id: t.purchaseOrders.id })
+    .from(t.purchaseOrders)
+    .where(and(eq(t.purchaseOrders.code, code), eq(t.purchaseOrders.organizationId, actor.organizationId)));
+  const [used] = await tx
+    .select({ id: t.stockMovements.id })
+    .from(t.stockMovements)
+    .where(and(eq(t.stockMovements.ref, code), eq(t.stockMovements.reason, 'po_created'), eq(t.stockMovements.organizationId, actor.organizationId)))
+    .limit(1);
+  if (taken || used) throw new AppError(`${code} is already used. Enter another number.`, 'conflict', { number: 'Already used.' });
+  return code;
+}
+
+/** Give a request its number. Only an Admin, or someone an Admin assigned, does this; a number is never changed afterwards. */
+export async function issueRequestNo(db: Db, actor: Actor, id: string, number: string) {
+  requirePerm(actor, 'issue');
+  return db.transaction(async (tx) => {
+    await lockRequestNumbers(tx, actor);
+    const po = await lockRequest(tx, actor, id);
+    if (po.code) throw new AppError(`This request already has a number: ${po.code}.`, 'conflict');
+    const code = await freeRequestNo(tx, actor, number);
+    await tx.update(t.purchaseOrders).set({ code, issuedBy: actor.userId, issuedOn: plantToday() }).where(eq(t.purchaseOrders.id, po.id));
+    // The stock history carried the request's own id until now.
+    await tx
+      .update(t.stockMovements)
+      .set({ ref: code })
+      .where(and(eq(t.stockMovements.ref, po.id), eq(t.stockMovements.organizationId, actor.organizationId)));
+    await rememberRequestNo(tx, actor, code);
+    return { id: code };
+  });
 }
 
 /**
@@ -1189,97 +1251,156 @@ export async function generatePO(db: Db, actor: Actor, excluded: string[]) {
   );
 }
 
-async function lockOpenRequest(tx: Tx, actor: Actor, code: string) {
+/** A request of the house being worked in, by its number or by its own id (what the app uses while it has none). */
+async function lockRequest(tx: Tx, actor: Actor, ref: string) {
   const [po] = await tx
     .select()
     .from(t.purchaseOrders)
-    .where(and(eq(t.purchaseOrders.code, code), eq(t.purchaseOrders.organizationId, actor.organizationId), inHouse(t.purchaseOrders.houseId, actor)))
+    .where(and(or(eq(t.purchaseOrders.code, ref), eq(t.purchaseOrders.id, ref)), eq(t.purchaseOrders.organizationId, actor.organizationId), inHouse(t.purchaseOrders.houseId, actor)))
     .for('update');
   if (!po) throw new AppError('That purchase request no longer exists.', 'not_found');
-  if (po.status !== 'Open') throw new AppError(`${code} is already closed.`, 'conflict');
   return po;
 }
 
-/**
- * Add what arrived to in-hand and take the item's requested quantity off pipeline (the item is done,
- * so a shortfall doesn't linger in pipeline), then record it on the line.
- */
-async function receiveLine(tx: Tx, actor: Actor, code: string, line: typeof t.poLines.$inferSelect, qty: number, note: string | null, date = plantToday()) {
-  const ing = await lockIngredient(tx, actor, line.ingredientId);
-  await writeStock(tx, actor, ing, 'inHand', ing.inHand + qty, 'po_received', code);
-  await writeStock(tx, actor, ing, 'pipeline', ing.pipeline - line.qty, 'po_received', code);
-  await tx
-    .update(t.poLines)
-    .set({ receivedQty: round(qty), receivedOn: date, receivedBy: actor.userId, receiveNote: note?.trim() || null })
-    .where(and(eq(t.poLines.poId, line.poId), eq(t.poLines.ingredientId, line.ingredientId)));
+/** An open request that has its number, so it can be received or force closed. */
+async function lockOpenRequest(tx: Tx, actor: Actor, ref: string) {
+  const po = await lockRequest(tx, actor, ref);
+  if (!po.code) throw new AppError("This request doesn't have a number yet. Its number has to be issued first.", 'conflict');
+  if (po.status !== 'Open') throw new AppError(`${po.code} is already closed.`, 'conflict');
+  return { ...po, code: po.code };
 }
 
-/** Once every item is received, the request closes. */
+type Line = typeof t.poLines.$inferSelect;
+const balanceOf = (l: Line) => (l.done ? 0 : Math.max(0, round(l.qty - (l.receivedQty ?? 0))));
+const isLine = (l: Line) => and(eq(t.poLines.poId, l.poId), eq(t.poLines.ingredientId, l.ingredientId));
+
+export interface Delivery {
+  /** Goods received note number: asked for on every delivery. */
+  grn: string;
+  /** The day it arrived; today when left out. */
+  date?: string | null;
+  note?: string | null;
+}
+
+/** Check a delivery's GRN number and date before anything is written. */
+function checkDelivery(d: Delivery): { grn: string; date: string; note: string | null } {
+  const grn = d.grn.trim();
+  if (!grn) throw new AppError('Enter the GRN number.', 'invalid', { grn: 'Enter the GRN number.' });
+  const date = d.date || plantToday();
+  if (date > plantToday()) throw new AppError("The received date can't be in the future.", 'invalid', { date: "Can't be in the future." });
+  return { grn, date, note: d.note?.trim() || null };
+}
+
+function assertNotBefore(po: { code: string; placedOn: string }, date: string) {
+  if (date < po.placedOn) throw new AppError(`${po.code} was requested on ${po.placedOn}; it can't be received before that.`, 'invalid', { date: "Can't be before the request date." });
+}
+
+/**
+ * Record one delivery of an item: what arrived goes into in-hand and the same amount comes off
+ * pipeline (never more than the item's balance, so extra doesn't eat into other requests). The
+ * item is done once everything requested has arrived; until then its balance can still be received.
+ */
+async function receiveLine(tx: Tx, actor: Actor, code: string, line: Line, qty: number, d: ReturnType<typeof checkDelivery>) {
+  const ing = await lockIngredient(tx, actor, line.ingredientId);
+  const got = round(qty);
+  const balance = balanceOf(line);
+  await writeStock(tx, actor, ing, 'inHand', ing.inHand + got, 'po_received', code);
+  await writeStock(tx, actor, ing, 'pipeline', ing.pipeline - Math.min(got, balance), 'po_received', code);
+  await tx.insert(t.poReceipts).values({ id: newId('rcp'), poId: line.poId, ingredientId: line.ingredientId, qty: got, grnNo: d.grn, receivedOn: d.date, receivedBy: actor.userId, note: d.note });
+  await tx
+    .update(t.poLines)
+    .set({ receivedQty: round((line.receivedQty ?? 0) + got), done: got >= balance - EPS, receivedOn: d.date, receivedBy: actor.userId, receiveNote: d.note })
+    .where(isLine(line));
+  return { balance: Math.max(0, round(balance - got)) };
+}
+
+/** Once nothing more is expected on any item, the request closes. */
 async function closeIfDone(tx: Tx, actor: Actor, poId: string) {
-  const lines = await tx.select({ receivedQty: t.poLines.receivedQty }).from(t.poLines).where(eq(t.poLines.poId, poId));
-  const done = lines.every((l) => l.receivedQty != null);
+  const lines = await tx.select({ done: t.poLines.done }).from(t.poLines).where(eq(t.poLines.poId, poId));
+  const done = lines.every((l) => l.done);
   if (done) await tx.update(t.purchaseOrders).set({ status: 'Received', receivedOn: plantToday(), receivedBy: actor.userId }).where(eq(t.purchaseOrders.id, poId));
   return done;
 }
 
+async function requestLine(tx: Tx, poId: string, ingredientId: string) {
+  const [line] = await tx
+    .select()
+    .from(t.poLines)
+    .where(and(eq(t.poLines.poId, poId), eq(t.poLines.ingredientId, ingredientId)));
+  if (!line) throw new AppError('That item is not on this purchase request.', 'not_found');
+  return line;
+}
+
 /**
- * Receive one item of a purchase request: `qty` is what actually arrived (it can differ from what
- * was requested; the difference is kept on the record), with an optional note. The item is then
- * done; the request closes when its last item is received.
+ * Receive one delivery of one item: `qty` is what arrived this time. Less than the balance leaves
+ * the rest open for the next delivery, as often as needed; the request closes when its last item
+ * is fully received or force closed.
  */
-export async function receivePOLine(db: Db, actor: Actor, code: string, ingredientId: string, qty: number, note: string | null, date?: string | null) {
+export async function receivePOLine(db: Db, actor: Actor, code: string, ingredientId: string, qty: number, delivery: Delivery) {
   requirePerm(actor, 'receive');
-  if (!(qty >= 0) || !Number.isFinite(qty)) throw new AppError('Enter the quantity that arrived (0 or more).', 'invalid', { qty: 'Enter 0 or more.' });
-  // The day it arrived: today unless the person says it came earlier.
-  const receivedOn = date || plantToday();
-  if (receivedOn > plantToday()) throw new AppError("The received date can't be in the future.", 'invalid', { date: "Can't be in the future." });
+  if (!Number.isFinite(qty) || round(qty) <= 0) throw new AppError('Enter the quantity that arrived (more than 0).', 'invalid', { qty: 'Enter more than 0.' });
+  const d = checkDelivery(delivery);
   return db.transaction(async (tx) => {
     const po = await lockOpenRequest(tx, actor, code);
-    if (receivedOn < po.placedOn) throw new AppError(`${code} was requested on ${po.placedOn}; it can't be received before that.`, 'invalid', { date: "Can't be before the request date." });
-    const [line] = await tx
-      .select()
-      .from(t.poLines)
-      .where(and(eq(t.poLines.poId, po.id), eq(t.poLines.ingredientId, ingredientId)));
-    if (!line) throw new AppError('That item is not on this purchase request.', 'not_found');
-    if (line.receivedQty != null) throw new AppError('That item was already received.', 'conflict');
-    await receiveLine(tx, actor, code, line, qty, note, receivedOn);
-    return { closed: await closeIfDone(tx, actor, po.id) };
+    assertNotBefore(po, d.date);
+    const line = await requestLine(tx, po.id, ingredientId);
+    if (line.done) throw new AppError('Nothing more is expected for that item.', 'conflict');
+    const { balance } = await receiveLine(tx, actor, po.code, line, qty, d);
+    return { closed: await closeIfDone(tx, actor, po.id), balance };
   });
 }
 
-/** Receive every item still to arrive, exactly as requested, and close the request. */
-export async function receivePO(db: Db, actor: Actor, code: string) {
+/** Receive the full balance of every item still to arrive, all on one GRN, and close the request. */
+export async function receivePO(db: Db, actor: Actor, code: string, delivery: Delivery) {
   requirePerm(actor, 'receive');
+  const d = checkDelivery(delivery);
   await db.transaction(async (tx) => {
     const po = await lockOpenRequest(tx, actor, code);
+    assertNotBefore(po, d.date);
     const lines = await tx.select().from(t.poLines).where(eq(t.poLines.poId, po.id));
-    for (const l of lines) if (l.receivedQty == null) await receiveLine(tx, actor, code, l, l.qty, null);
+    for (const l of lines) if (!l.done) await receiveLine(tx, actor, po.code, l, balanceOf(l), d);
     await closeIfDone(tx, actor, po.id);
   });
 }
 
 /**
- * Delete a purchase request (Admin only). An open one is cancelled: items still to arrive come off
- * pipeline. A closed one only leaves the history. Items already received stay in in-hand stock,
- * because they did arrive. Its number is never handed out again.
+ * Force close an item, or with no item every one still open: the balance is not coming, so it comes
+ * off pipeline. What was already received stays in in-hand stock and on the record.
+ */
+export async function forceClosePO(db: Db, actor: Actor, code: string, ingredientId: string | null, note: string | null) {
+  requirePerm(actor, 'receive');
+  return db.transaction(async (tx) => {
+    const po = await lockOpenRequest(tx, actor, code);
+    const lines = ingredientId ? [await requestLine(tx, po.id, ingredientId)] : (await tx.select().from(t.poLines).where(eq(t.poLines.poId, po.id))).filter((l) => !l.done);
+    if (lines.some((l) => l.done)) throw new AppError('That item is already closed.', 'conflict');
+    for (const l of lines) {
+      const ing = await lockIngredient(tx, actor, l.ingredientId);
+      await writeStock(tx, actor, ing, 'pipeline', ing.pipeline - balanceOf(l), 'adjust', po.code);
+      await tx
+        .update(t.poLines)
+        .set({ done: true, forceClosedOn: plantToday(), forceClosedBy: actor.userId, forceCloseNote: note?.trim() || null })
+        .where(isLine(l));
+    }
+    return { closed: await closeIfDone(tx, actor, po.id) };
+  });
+}
+
+/**
+ * Delete a purchase request (Admin only). An open one is cancelled: quantities still to arrive come
+ * off pipeline. A closed one only leaves the history. What was already received stays in in-hand
+ * stock, because it did arrive. Its number is never handed out again.
  */
 export async function deletePO(db: Db, actor: Actor, code: string) {
   if (!isAdminRole(actor.roleId)) throw new AppError('Only an Admin can delete a purchase request.', 'forbidden');
   requireHouse(actor);
   await db.transaction(async (tx) => {
-    const [po] = await tx
-      .select()
-      .from(t.purchaseOrders)
-      .where(and(eq(t.purchaseOrders.code, code), eq(t.purchaseOrders.organizationId, actor.organizationId), inHouse(t.purchaseOrders.houseId, actor)))
-      .for('update');
-    if (!po) throw new AppError('That purchase request no longer exists.', 'not_found');
+    const po = await lockRequest(tx, actor, code);
     if (po.status === 'Open') {
-      // Cancelled: items still to arrive come back off pipeline. Items already received stay in stock.
       const lines = await tx.select().from(t.poLines).where(eq(t.poLines.poId, po.id));
       for (const l of lines) {
-        if (l.receivedQty != null) continue;
+        if (l.done) continue;
         const ing = await lockIngredient(tx, actor, l.ingredientId);
-        await writeStock(tx, actor, ing, 'pipeline', ing.pipeline - l.qty, 'adjust', code);
+        await writeStock(tx, actor, ing, 'pipeline', ing.pipeline - balanceOf(l), 'adjust', po.code ?? po.id);
       }
     }
     await tx.delete(t.purchaseOrders).where(eq(t.purchaseOrders.id, po.id));

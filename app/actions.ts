@@ -27,7 +27,7 @@ const Field = z.enum(['inHand', 'pipeline']);
 /** A built-in role name or a custom role id; the service checks it belongs to the organization. */
 const RoleId = z.string().min(1, 'Pick a role.').max(120);
 const RoleName = z.string().trim().min(1, 'Give the role a name.').max(40, 'Keep the name under 40 characters.');
-const PermsZ = z.object({ viewStock: z.boolean(), viewOrders: z.boolean(), viewPlan: z.boolean(), stock: z.boolean(), receive: z.boolean(), request: z.boolean(), plan: z.boolean(), setup: z.boolean(), team: z.boolean(), costs: z.boolean(), calc: z.boolean() });
+const PermsZ = z.object({ viewStock: z.boolean(), viewOrders: z.boolean(), viewPlan: z.boolean(), stock: z.boolean(), receive: z.boolean(), request: z.boolean(), issue: z.boolean(), plan: z.boolean(), setup: z.boolean(), team: z.boolean(), costs: z.boolean(), calc: z.boolean() });
 const Name = z.string().trim().min(1, 'This field is required.').max(120);
 const Email = z.string().trim().toLowerCase().regex(EMAIL_RE, 'Enter a valid email address.').max(200);
 const Username = z
@@ -414,13 +414,24 @@ export async function deleteBatch(id: string) {
 
 // ── Purchasing ──────────────────────────────────────────────────────────────
 
-/** Raise a PO with the materials and pack counts the user chose. */
-export async function createPO(lines: { ingredientId: string; packs: number }[]) {
+const RequestNo = z.string().trim().min(1, 'Enter the request number.').max(40, 'Keep the number under 40 characters.');
+const Grn = z.string().trim().min(1, 'Enter the GRN number.').max(60, 'Keep the GRN number under 60 characters.');
+const Note = z.string().trim().max(300, 'Keep the note under 300 characters.');
+
+/** Raise a PO with the materials and pack counts the user chose, numbered if the person may issue numbers. */
+export async function createPO(lines: { ingredientId: string; packs: number }[], number?: string) {
   const Lines = z
     .array(z.object({ ingredientId: Id, packs: z.number().int('Request whole packs.').min(1, 'Request at least one pack.').max(100000) }))
     .min(1, 'Add at least one material to the request.')
     .max(1000);
-  return act((db, actor) => svc.createPO(db, actor, Lines.parse(lines)));
+  return act((db, actor) => svc.createPO(db, actor, Lines.parse(lines), number ? RequestNo.parse(number) : null));
+}
+
+/** Give a purchase request its number (an Admin, or whoever an Admin assigned). */
+export async function issueRequestNo(id: string, number: string) {
+  const parsed = z.object({ number: RequestNo }).safeParse({ number });
+  if (!parsed.success) return fieldFail(parsed.error);
+  return act((db, actor) => svc.issueRequestNo(db, actor, Id.parse(id), parsed.data.number));
 }
 
 /** Raw material ordering: kg of one recipe to be produced. */
@@ -433,18 +444,28 @@ export async function clearProjection() {
   return act((db, actor) => svc.clearProjection(db, actor));
 }
 
-/** Receive everything still to arrive on a purchase request, as requested. */
-export async function receivePO(id: string) {
-  return act((db, actor) => svc.receivePO(db, actor, Id.parse(id)));
+/** Receive the balance of everything still to arrive on a purchase request, under one GRN number. */
+export async function receivePO(id: string, delivery: { grn: string; date?: string }) {
+  const parsed = z.object({ grn: Grn, date: IsoDate.optional() }).safeParse({ grn: delivery?.grn, date: delivery?.date || undefined });
+  if (!parsed.success) return fieldFail(parsed.error);
+  return act((db, actor) => svc.receivePO(db, actor, Id.parse(id), parsed.data));
 }
 
-/** Receive one item of a purchase request: what actually arrived, the day it arrived (today if left out), plus an optional note. */
-export async function receivePOLine(id: string, ingredientId: string, qty: number, note?: string, date?: string) {
+/** Receive one delivery of one item: what arrived, its GRN number, the day it arrived (today if left out), plus an optional note. */
+export async function receivePOLine(id: string, ingredientId: string, qty: number, delivery: { grn: string; date?: string; note?: string }) {
   const parsed = z
-    .object({ qty: z.number().finite().min(0, 'Enter 0 or more.').max(1e9), note: z.string().trim().max(300, 'Keep the note under 300 characters.').optional(), date: IsoDate.optional() })
-    .safeParse({ qty, note, date: date || undefined });
+    .object({ qty: z.number().finite().positive('Enter more than 0.').max(1e9), grn: Grn, note: Note.optional(), date: IsoDate.optional() })
+    .safeParse({ qty, grn: delivery?.grn, note: delivery?.note, date: delivery?.date || undefined });
   if (!parsed.success) return fieldFail(parsed.error);
-  return act((db, actor) => svc.receivePOLine(db, actor, Id.parse(id), Id.parse(ingredientId), parsed.data.qty, parsed.data.note ?? null, parsed.data.date ?? null));
+  const { qty: arrived, ...rest } = parsed.data;
+  return act((db, actor) => svc.receivePOLine(db, actor, Id.parse(id), Id.parse(ingredientId), arrived, rest));
+}
+
+/** Write off the balance of one item (or, without an item, of the whole request): nothing more is coming. */
+export async function forceClosePO(id: string, ingredientId: string | null, note?: string) {
+  const parsed = z.object({ note: Note.optional() }).safeParse({ note });
+  if (!parsed.success) return fieldFail(parsed.error);
+  return act((db, actor) => svc.forceClosePO(db, actor, Id.parse(id), ingredientId === null ? null : Id.parse(ingredientId), parsed.data.note ?? null));
 }
 
 export async function deletePO(id: string) {

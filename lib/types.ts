@@ -27,8 +27,8 @@ export interface Ingredient {
   par: Num;
   inHand: Num;
   pipeline: Num;
-  /** Open purchase requests this material is still awaited on: the request number and the quantity requested. */
-  requests?: { id: string; qty: number }[];
+  /** Open purchase requests this material is still awaited on: the request and the quantity still to arrive (pending = it has no number yet). */
+  requests?: { id: string; qty: number; pending?: true }[];
 }
 
 export interface Product {
@@ -89,18 +89,41 @@ export interface Batch {
   by: string;
 }
 
+/** One delivery of one item. */
+export interface PoReceipt {
+  qty: number;
+  /** Goods received note number ('' on deliveries recorded before it was asked for). */
+  grn: string;
+  date: string;
+  by: string;
+  note: string;
+}
+
 export interface PoLine {
   ing: string;
   packs: number;
   /** Quantity requested (packs × pack size). */
   qty: number;
-  /** Set once this item has been received: what actually arrived, when, by whom, and any note. */
+  /** Every delivery of this item, oldest first. */
+  receipts?: PoReceipt[];
+  /** Nothing more is expected: fully received, or force closed. */
+  done?: boolean;
+  /** The balance was written off instead of received. */
+  forceClosed?: { date: string; by: string; note: string };
+  /** Set once anything has arrived: the total so far, and when, by whom and the note of the latest delivery. */
   received?: { qty: number; date: string; by: string; note: string };
 }
 
-/** A purchase request (stored as a purchase order). It closes ("Received") once every item is received. */
+/** A purchase request (stored as a purchase order). It closes ("Received") once every item is fully received or force closed. */
 export interface PurchaseOrder {
+  /** Its number, or an internal id while no number has been issued (see pending). */
   id: string;
+  /** Stays the same when the number is issued. */
+  key?: string;
+  /** Waiting for an Admin, or the person an Admin assigned, to issue its number. Can't be received yet. */
+  pending?: true;
+  issuedBy?: string;
+  issuedOn?: string;
   date: string;
   status: 'Open' | 'Received';
   received?: string;

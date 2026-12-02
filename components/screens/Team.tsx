@@ -17,6 +17,13 @@ import { confirmDialog, toast } from '@/lib/ui';
 /** Switch one permission. A view permission that a change permission already includes stays on. */
 const togglePerm = (p: Perms, k: keyof Perms): Perms => (impliedOn(p, k) ? p : withImplied({ ...p, [k]: !p[k] }));
 
+/** Who issues purchase request numbers is an Admin's decision, so others can't switch that permission. */
+function usePermLock() {
+  const { isAdmin } = useCurrentUser();
+  return (p: Perms, k: keyof Perms) =>
+    k === 'issue' && !isAdmin ? 'Only an Admin decides who issues request numbers' : impliedOn(p, k) ? 'Included with a permission to change it' : undefined;
+}
+
 /** Roles, the organization's name and logo belong to the whole organization: with production houses, only Admins change them. */
 function useOrgWide() {
   const { isAdmin } = useCurrentUser();
@@ -131,7 +138,7 @@ function Roles() {
       <RoleMatrix roles={roles} />
       <div className="role-note">
         The three View permissions decide which screens a person sees: stock position, purchase requests and production. Being able to change something always includes seeing it. Only an
-        Admin can delete batch records or purchase requests. To give or take away a permission for one person only, use Permissions under their name.
+        Admin can delete batch records or purchase requests, and only an Admin decides who issues purchase request numbers. To give or take away a permission for one person only, use Permissions under their name.
       </div>
 
       {custom.length > 0 && (
@@ -213,6 +220,7 @@ function RoleMatrix({ roles }: { roles: RoleDef[] }) {
 /** Create a role, or edit a custom one: a name and a tick per permission. */
 function RoleForm({ role, onDone }: { role?: RoleDef; onDone: () => void }) {
   const submit = useStore((s) => s.submit);
+  const lock = usePermLock();
   const [name, setName] = useState(role?.name ?? '');
   const [perms, setPerms] = useState<Perms>(role?.perms ?? NO_PERMS);
   const [err, setErr] = useState<string | null>(null);
@@ -257,10 +265,10 @@ function RoleForm({ role, onDone }: { role?: RoleDef; onDone: () => void }) {
               type="button"
               role="checkbox"
               aria-checked={perms[k]}
-              aria-disabled={impliedOn(perms, k)}
-              title={impliedOn(perms, k) ? 'Included with a permission to change it' : undefined}
+              aria-disabled={!!lock(perms, k)}
+              title={lock(perms, k)}
               className="perm-toggle"
-              onClick={() => setPerms((p) => togglePerm(p, k))}
+              onClick={() => setPerms((p) => (lock(p, k) ? p : togglePerm(p, k)))}
             >
               <span className={`check-box${perms[k] ? ' on' : ''}`}>{perms[k] && <Icon name="check" size={13} stroke={3} />}</span>
               <span className="col" style={{ gap: 1 }}>
@@ -633,6 +641,8 @@ function MemberPerms({ u, onDone }: { u: User; onDone: () => void }) {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const changed = PERM_KEYS.filter((k) => perms[k] !== base[k]);
+  const lock = usePermLock();
+  const { isAdmin } = useCurrentUser();
 
   async function save(next: Perms) {
     setBusy(true);
@@ -661,11 +671,11 @@ function MemberPerms({ u, onDone }: { u: User; onDone: () => void }) {
             type="button"
             role="checkbox"
             aria-checked={perms[k]}
-            aria-disabled={impliedOn(perms, k)}
+            aria-disabled={!!lock(perms, k)}
             className="perm-toggle compact"
-            title={impliedOn(perms, k) ? 'Included with a permission to change it' : PERM_INFO[k].desc}
+            title={lock(perms, k) ?? PERM_INFO[k].desc}
             onClick={() => {
-              setPerms((p) => togglePerm(p, k));
+              setPerms((p) => (lock(p, k) ? p : togglePerm(p, k)));
               setErr(null);
             }}
           >
@@ -692,7 +702,7 @@ function MemberPerms({ u, onDone }: { u: User; onDone: () => void }) {
           {busy ? 'Saving…' : 'Save permissions'}
         </button>
         {(changed.length > 0 || Object.keys(u.permOverrides ?? {}).length > 0) && (
-          <button type="button" className="btn btn-outline" disabled={busy} onClick={() => void save(base)}>
+          <button type="button" className="btn btn-outline" disabled={busy} onClick={() => void save(isAdmin ? base : { ...base, issue: perms.issue })}>
             Reset to role
           </button>
         )}

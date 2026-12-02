@@ -126,7 +126,8 @@ The **Production** screen has four tabs:
 
 - **Stock history:** every change to in-hand or pipeline stock is recorded in `stock_movements`: who, when, why (count, ± adjust, import, PO raised, delivery received, production run) and the new balance.
 - **Logging a production run:** deducts the recipe from in-hand stock and counts the plan down. It's refused if in-hand stock doesn't cover the run.
-- **Receiving a PO:** moves its quantities from pipeline into in-hand, once.
+- **Request numbers:** issued by an Admin or anyone an Admin gives *Issue PR numbers* to (Team). A request raised by anyone else waits without a number, and can't be received until it is issued. A number is never reused.
+- **Receiving a PO:** each item is received in as many deliveries as it takes, each with a GRN number (`po_receipts`). What arrives moves from pipeline into in-hand; the balance stays in pipeline until it is received or force closed. The request closes once every item is fully received or force closed.
 - **Excel import:** the phone reads the sheet and shows a preview. The server re-matches the rows against live data and applies only what that role may change (Warehouse: counts only). Imports can be undone.
 - **Excel export:** stock, purchase requests, batches and reports download as `.xlsx`, built in the browser.
 - **Organization logo:** uploaded from Team and served from `app/api/org-logo`.

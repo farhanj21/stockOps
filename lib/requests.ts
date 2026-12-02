@@ -3,13 +3,34 @@
  *
  * A period is a date prefix: "2026-11-15" (a day), "2026-11" (a month) or "2026" (a year).
  * - Raised: requests placed in the period, their items, and their value (requested qty × price).
- * - Received: items received in the period (whatever request they're on), their value at the
- *   quantity that actually arrived, and how many came short.
- * - Closed: requests whose last item was received in the period.
+ * - Received: items with a delivery in the period (whatever request they're on), their value at the
+ *   quantity that actually arrived, and how many items were closed short in it.
+ * - Closed: requests whose last item was received or force closed in the period.
  * - Still open: requests raised in the period that are still waiting on something today.
  * Values use today's material prices, the same as the rest of the requests screen.
  */
-import type { PurchaseOrder } from './types';
+import type { PoLine, PoReceipt, PurchaseOrder } from './types';
+
+/** A purchase request number someone may issue: PR-2041, PR/2026/117, … */
+export const REQUEST_NO_RE = /^[A-Z0-9][A-Z0-9/. -]{0,39}$/;
+
+/** The running number in a standard request number (PR-2041 → 2041); 0 for any other style. */
+export const requestSeq = (code: string) => Number(/^P[OR]-(\d{1,9})$/.exec(code)?.[1] ?? 0);
+
+/** What to call a request: its number, or that it doesn't have one yet. */
+export const requestLabel = (r: { id: string; pending?: true }) => (r.pending ? 'No. pending' : r.id);
+
+/** Still to arrive on an item; 0 once it is fully received or force closed. */
+export const lineBalance = (l: Pick<PoLine, 'qty' | 'received' | 'done'>) => (l.done ? 0 : Math.max(0, Math.round((l.qty - (l.received?.qty ?? 0)) * 1000) / 1000));
+
+/** Closed with less than was requested. */
+export const lineShort = (l: PoLine) => !!l.done && (l.received?.qty ?? 0) < l.qty - EPS;
+
+/** Every delivery of an item. */
+export const lineReceipts = (l: PoLine): PoReceipt[] => (l.receipts?.length ? l.receipts : l.received && l.received.qty > 0 ? [{ ...l.received, grn: '' }] : []);
+
+/** The day nothing more was expected of an item. */
+const lineClosedOn = (l: PoLine) => (l.done ? (l.forceClosed?.date ?? l.received?.date) : undefined);
 
 export interface RequestTotals {
   raised: number;
@@ -17,14 +38,14 @@ export interface RequestTotals {
   valueRaised: number;
   itemsReceived: number;
   valueReceived: number;
-  /** Items received in the period with less than was requested. */
+  /** Items closed in the period with less than was requested. */
   shortItems: number;
   closed: number;
   /** Raised in the period and still open now. */
   open: number;
   /** Of those still open, how many have some items received already. */
   partly: number;
-  /** Items on requests raised in the period that haven't arrived yet. */
+  /** Items on requests raised in the period that haven't fully arrived yet. */
   itemsPending: number;
 }
 
@@ -55,15 +76,15 @@ export function requestTotals(pos: PurchaseOrder[], period: string, price: (ing:
       if (po.status === 'Open') {
         t.open++;
         if (po.lines.some((l) => l.received)) t.partly++;
-        t.itemsPending += po.lines.filter((l) => !l.received).length;
+        t.itemsPending += po.lines.filter((l) => !l.done).length;
       }
     }
     if (po.status === 'Received' && inIt(po.received)) t.closed++;
     for (const l of po.lines) {
-      if (!l.received || !inIt(l.received.date)) continue;
-      t.itemsReceived++;
-      t.valueReceived += l.received.qty * price(l.ing);
-      if (l.received.qty < l.qty - EPS) t.shortItems++;
+      const got = lineReceipts(l).filter((r) => inIt(r.date));
+      if (got.length) t.itemsReceived++;
+      t.valueReceived += got.reduce((a, r) => a + r.qty * price(l.ing), 0);
+      if (lineShort(l) && inIt(lineClosedOn(l))) t.shortItems++;
     }
   }
   return t;
@@ -86,9 +107,7 @@ export function requestsByMonth(pos: PurchaseOrder[], year: string, price: (ing:
 
 /** Requests that had anything happen in the period: raised, an item received, or closed. */
 export function requestsIn(pos: PurchaseOrder[], period: string) {
-  return pos.filter(
-    (po) => po.date.startsWith(period) || po.received?.startsWith(period) || po.lines.some((l) => l.received?.date.startsWith(period)),
-  );
+  return pos.filter((po) => activityDates([po]).some((d) => d.startsWith(period)));
 }
 
 function activityDates(pos: PurchaseOrder[]) {
@@ -96,7 +115,11 @@ function activityDates(pos: PurchaseOrder[]) {
   for (const po of pos) {
     if (po.date) out.push(po.date);
     if (po.received) out.push(po.received);
-    for (const l of po.lines) if (l.received?.date) out.push(l.received.date);
+    for (const l of po.lines) {
+      for (const r of lineReceipts(l)) if (r.date) out.push(r.date);
+      const closed = lineClosedOn(l);
+      if (closed) out.push(closed);
+    }
   }
   return out;
 }

@@ -29,6 +29,9 @@ afterEach(async () => {
   await close();
 });
 
+/** What every delivery is recorded under. */
+const GRN = { grn: 'GRN-1' };
+
 const forbidden = (p: Promise<unknown>) => expect(p).rejects.toMatchObject({ code: 'forbidden' });
 const movements = (id: string) => db.select().from(t.stockMovements).where(eq(t.stockMovements.ingredientId, id));
 const firstForecast = async (productName: string) => {
@@ -74,7 +77,7 @@ describe('organizations', () => {
     await expect(svc.updateMaterial(db, admin, theirSugar.id, { par: 1 })).rejects.toMatchObject({ code: 'not_found' });
     await expect(svc.removeMember(db, admin, other.userId)).rejects.toMatchObject({ code: 'not_found' });
     // Both have their own PO-2040; receiving ours leaves theirs open.
-    await svc.receivePO(db, warehouse, 'PO-2040');
+    await svc.receivePO(db, warehouse, 'PO-2040', GRN);
     const theirs = await loadData(db, plant(other.organizationId));
     expect(theirs.pos.find((p) => p.id === 'PO-2040')?.status).toBe('Open');
     expect((await loadSnapshot(db, admin)).data.users.map((u) => u.username)).not.toContain('other');
@@ -174,7 +177,7 @@ describe('team accounts', () => {
 });
 
 describe('custom roles', () => {
-  const NONE = { viewStock: false, viewOrders: false, viewPlan: false, stock: false, receive: false, request: false, plan: false, setup: false, team: false, costs: false, calc: false };
+  const NONE = { viewStock: false, viewOrders: false, viewPlan: false, stock: false, receive: false, request: false, issue: false, plan: false, setup: false, team: false, costs: false, calc: false };
 
   it('admins create a role, give it to someone, and its permissions apply', async () => {
     const { id } = await svc.createRole(db, admin, { name: 'Store keeper', perms: { ...NONE, stock: true, receive: true } });
@@ -344,7 +347,7 @@ describe('production houses', () => {
     await expect(svc.addRecipeLine(db, adminB, fudgeB, sugarA.id, 1)).rejects.toMatchObject({ code: 'not_found' });
     await expect(svc.addRecipeLine(db, adminA, fudgeA.id, sugarB, 1)).rejects.toMatchObject({ code: 'not_found' });
     await expect(svc.addForecast(db, adminB, { productId: fudgeA.id, batches: 1, date: '2026-11-01' })).rejects.toMatchObject({ code: 'not_found' });
-    await expect(svc.receivePO(db, marco, 'PO-2040')).rejects.toMatchObject({ code: 'not_found' });
+    await expect(svc.receivePO(db, marco, 'PO-2040', GRN)).rejects.toMatchObject({ code: 'not_found' });
     await expect(svc.deletePO(db, adminB, 'PO-2040')).rejects.toMatchObject({ code: 'not_found' });
     await expect(svc.createPO(db, marco, [{ ingredientId: sugarA.id, packs: 1 }])).rejects.toMatchObject({ code: 'not_found' });
 
@@ -395,7 +398,7 @@ describe('production houses', () => {
     expect(snap.data.users.map((u) => u.username)).toEqual(['msilva']);
     const sugar = await material(db, orgId, SUGAR);
     await forbidden(svc.setStock(db, marco, sugar.id, 'inHand', 1));
-    await forbidden(svc.receivePO(db, marco, 'PO-2040'));
+    await forbidden(svc.receivePO(db, marco, 'PO-2040', GRN));
     await forbidden(svc.generatePO(db, marco, []));
 
     // Added to the house, they work there; taken out again, they don't.
@@ -486,7 +489,7 @@ describe('production houses', () => {
 });
 
 describe('view permissions', () => {
-  const NONE = { viewStock: false, viewOrders: false, viewPlan: false, stock: false, receive: false, request: false, plan: false, setup: false, team: false, costs: false, calc: false };
+  const NONE = { viewStock: false, viewOrders: false, viewPlan: false, stock: false, receive: false, request: false, issue: false, plan: false, setup: false, team: false, costs: false, calc: false };
 
   it('a person is sent only what they may view', async () => {
     const { id } = await svc.createRole(db, admin, { name: 'Viewer', perms: { ...NONE, viewPlan: true } });
@@ -500,7 +503,7 @@ describe('view permissions', () => {
     // Viewing isn't changing.
     const fudge = await product(db, orgId, FUDGE);
     await forbidden(svc.addForecast(db, marco, { productId: fudge.id, batches: 1, date: '2026-11-01' }));
-    await forbidden(svc.receivePO(db, marco, 'PO-2040'));
+    await forbidden(svc.receivePO(db, marco, 'PO-2040', GRN));
 
     // Requests only.
     await svc.setMemberPerms(db, admin, warehouse.userId, { ...NONE, viewOrders: true });
@@ -616,9 +619,12 @@ describe('role permissions (blueprint §3)', () => {
     await forbidden(svc.generatePO(db, production, []));
     await forbidden(svc.createPO(db, production, [{ ingredientId: (await material(db, orgId, SUGAR)).id, packs: 1 }]));
     const po = await svc.generatePO(db, warehouse, []);
-    expect(po.id).toBe('PR-2041');
-    await forbidden(svc.receivePO(db, production, po.id));
-    await svc.receivePO(db, warehouse, po.id);
+    // Raised by Warehouse, so it waits for its number and can't be received before it has one.
+    expect(po.pending).toBe(true);
+    await expect(svc.receivePO(db, warehouse, po.id, GRN)).rejects.toMatchObject({ code: 'conflict' });
+    await svc.issueRequestNo(db, admin, po.id, 'PR-2041');
+    await forbidden(svc.receivePO(db, production, po.id, GRN));
+    await svc.receivePO(db, warehouse, po.id, GRN);
     await svc.createPO(db, admin, [{ ingredientId: (await material(db, orgId, SUGAR)).id, packs: 1 }]);
   });
 });
@@ -641,7 +647,7 @@ describe('stock, orders and production', () => {
 
   it('requests whole packs for every suggestion and adds them to pipeline', async () => {
     const po = await svc.generatePO(db, admin, []);
-    expect(po).toEqual({ id: 'PR-2041', lines: 3 });
+    expect(po).toEqual({ id: 'PR-2041', lines: 3, pending: false });
     expect((await material(db, orgId, 'Di Sodium Phosphate')).pipeline).toBe(25);
     const m = buildModel(await loadData(db, plant(orgId)));
     expect(m.suggestions).toHaveLength(0); // what's in pipeline isn't suggested again
@@ -649,51 +655,160 @@ describe('stock, orders and production', () => {
   });
 
   it('receiving everything moves it from pipeline into in-hand and closes the request once', async () => {
-    await svc.receivePO(db, warehouse, 'PO-2040');
+    await svc.receivePO(db, warehouse, 'PO-2040', GRN);
     expect(await material(db, orgId, SUGAR)).toMatchObject({ inHand: 2443, pipeline: 256 });
     const po = (await loadData(db, plant(orgId))).pos.find((p) => p.id === 'PO-2040')!;
     expect(po.status).toBe('Received');
     expect(po.lines.every((l) => l.received && l.received.qty === l.qty)).toBe(true);
-    await expect(svc.receivePO(db, warehouse, 'PO-2040')).rejects.toMatchObject({ code: 'conflict' });
+    await expect(svc.receivePO(db, warehouse, 'PO-2040', GRN)).rejects.toMatchObject({ code: 'conflict' });
   });
 
-  it('each item is received on its own with what arrived; the request closes after the last one', async () => {
-    const sugar = await material(db, orgId, SUGAR);
-    const cocoa = await material(db, orgId, 'Cocoa Powder (N)');
-    const lecithin = await material(db, orgId, 'Soya Lecithin');
-    await forbidden(svc.receivePOLine(db, production, 'PO-2040', sugar.id, 200, null));
-    // 150 of 200 kg sugar arrived: +150 in-hand, and the item's full 200 kg comes off pipeline.
-    expect(await svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 150, ' 2 bags torn ')).toEqual({ closed: false });
-    expect(await material(db, orgId, SUGAR)).toMatchObject({ inHand: 2243 + 150, pipeline: 456 - 200 });
-    await expect(svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 50, null)).rejects.toMatchObject({ code: 'conflict' });
-    let data = await loadData(db, plant(orgId));
-    let po = data.pos.find((p) => p.id === 'PO-2040')!;
-    expect(po.status).toBe('Open');
-    expect(po.lines.find((l) => l.ing === sugar.id)?.received).toMatchObject({ qty: 150, note: '2 bags torn', by: warehouse.name });
-    expect((await material(db, orgId, 'Cocoa Powder (N)')).pipeline).toBe(124); // not received yet
-    await svc.receivePOLine(db, warehouse, 'PO-2040', cocoa.id, 100, null);
-    expect((await material(db, orgId, 'Cocoa Powder (N)')).pipeline).toBe(24);
-    expect(await svc.receivePOLine(db, warehouse, 'PO-2040', lecithin.id, 0, 'not delivered')).toEqual({ closed: true });
-    data = await loadData(db, plant(orgId));
-    po = data.pos.find((p) => p.id === 'PO-2040')!;
-    expect(po).toMatchObject({ status: 'Received', receivedBy: warehouse.name });
-    expect(await material(db, orgId, 'Soya Lecithin')).toMatchObject({ inHand: lecithin.inHand, pipeline: 0 }); // nothing came; it comes off pipeline
-    await expect(svc.receivePOLine(db, warehouse, 'PO-2040', cocoa.id, 1, null)).rejects.toMatchObject({ code: 'conflict' });
-    await expect(svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, -1, null)).rejects.toBeInstanceOf(AppError);
+  describe('receiving in parts', () => {
+    const poNow = async () => (await loadData(db, plant(orgId))).pos.find((p) => p.id === 'PO-2040')!;
+    const line = async (id: string) => (await poNow()).lines.find((l) => l.ing === id)!;
+
+    it('an item is received in as many deliveries as it takes; only what arrived leaves pipeline', async () => {
+      const sugar = await material(db, orgId, SUGAR); // 200 kg on PO-2040
+      await forbidden(svc.receivePOLine(db, production, 'PO-2040', sugar.id, 50, GRN));
+      expect(await svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 50, { grn: ' G-1 ', note: ' 2 bags torn ' })).toEqual({ closed: false, balance: 150 });
+      expect(await material(db, orgId, SUGAR)).toMatchObject({ inHand: 2243 + 50, pipeline: 456 - 50 });
+      expect(await svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 70.5, { grn: 'G-2' })).toEqual({ closed: false, balance: 79.5 });
+      expect(await line(sugar.id)).toMatchObject({ done: false, received: { qty: 120.5 } });
+      // Still awaited, for the balance only.
+      expect((await loadData(db, plant(orgId))).ingredients.find((i) => i.id === sugar.id)!.requests).toEqual([{ id: 'PO-2040', qty: 79.5 }]);
+      expect(await svc.receivePOLine(db, admin, 'PO-2040', sugar.id, 79.5, { grn: 'G-3' })).toEqual({ closed: false, balance: 0 });
+      const l = await line(sugar.id);
+      expect(l).toMatchObject({ done: true, received: { qty: 200 } });
+      expect(l.receipts).toMatchObject([
+        { grn: 'G-1', qty: 50, note: '2 bags torn', by: warehouse.name },
+        { grn: 'G-2', qty: 70.5 },
+        { grn: 'G-3', qty: 79.5, by: admin.name },
+      ]);
+      expect(await material(db, orgId, SUGAR)).toMatchObject({ inHand: 2243 + 200, pipeline: 456 - 200 });
+      await expect(svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 1, GRN)).rejects.toMatchObject({ code: 'conflict' });
+      expect((await poNow()).status).toBe('Open');
+    });
+
+    it('asks for a GRN number and a quantity on every delivery', async () => {
+      const sugar = await material(db, orgId, SUGAR);
+      await expect(svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 50, { grn: '  ' })).rejects.toMatchObject({ fieldErrors: { grn: expect.any(String) } });
+      await expect(svc.receivePO(db, warehouse, 'PO-2040', { grn: '' })).rejects.toMatchObject({ fieldErrors: { grn: expect.any(String) } });
+      for (const qty of [0, -1, NaN, 0.0001]) await expect(svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, qty, GRN)).rejects.toBeInstanceOf(AppError);
+      expect(await material(db, orgId, SUGAR)).toMatchObject({ inHand: 2243, pipeline: 456 });
+    });
+
+    it('extra in the last delivery goes into in-hand without eating into other pipeline', async () => {
+      const sugar = await material(db, orgId, SUGAR);
+      await svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 150, GRN);
+      await svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 75, GRN);
+      expect(await material(db, orgId, SUGAR)).toMatchObject({ inHand: 2243 + 225, pipeline: 256 });
+      expect(await line(sugar.id)).toMatchObject({ done: true, received: { qty: 225 } });
+    });
+
+    it('receive all takes only the balance of what is still open', async () => {
+      const sugar = await material(db, orgId, SUGAR);
+      await svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 150, { grn: 'G-1' });
+      await svc.receivePO(db, warehouse, 'PO-2040', { grn: 'G-2' });
+      expect(await material(db, orgId, SUGAR)).toMatchObject({ inHand: 2443, pipeline: 256 });
+      expect((await poNow()).status).toBe('Received');
+      expect((await line(sugar.id)).receipts).toMatchObject([{ grn: 'G-1', qty: 150 }, { grn: 'G-2', qty: 50 }]);
+    });
+
+    it('force closing writes off the balance of one item, or of the whole request', async () => {
+      const sugar = await material(db, orgId, SUGAR);
+      await svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 150, GRN);
+      await forbidden(svc.forceClosePO(db, production, 'PO-2040', sugar.id, null));
+      expect(await svc.forceClosePO(db, warehouse, 'PO-2040', sugar.id, ' out of stock ')).toEqual({ closed: false });
+      expect(await material(db, orgId, SUGAR)).toMatchObject({ inHand: 2243 + 150, pipeline: 256 });
+      expect(await line(sugar.id)).toMatchObject({ done: true, received: { qty: 150 }, forceClosed: { by: warehouse.name, note: 'out of stock' } });
+      await expect(svc.forceClosePO(db, warehouse, 'PO-2040', sugar.id, null)).rejects.toMatchObject({ code: 'conflict' });
+      await expect(svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 1, GRN)).rejects.toMatchObject({ code: 'conflict' });
+
+      const lecithin = await material(db, orgId, 'Soya Lecithin');
+      expect(await svc.forceClosePO(db, warehouse, 'PO-2040', null, null)).toEqual({ closed: true });
+      expect(await poNow()).toMatchObject({ status: 'Received', receivedBy: warehouse.name });
+      expect(await material(db, orgId, 'Soya Lecithin')).toMatchObject({ inHand: lecithin.inHand, pipeline: 0 });
+      expect(await material(db, orgId, SUGAR)).toMatchObject({ pipeline: 256 }); // not taken off twice
+      await expect(svc.forceClosePO(db, warehouse, 'PO-2040', null, null)).rejects.toMatchObject({ code: 'conflict' });
+    });
+
+    it('deleting a partly received request takes only its balance off pipeline', async () => {
+      const sugar = await material(db, orgId, SUGAR);
+      await svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 150, GRN);
+      await svc.deletePO(db, admin, 'PO-2040');
+      expect(await material(db, orgId, SUGAR)).toMatchObject({ inHand: 2243 + 150, pipeline: 256 });
+      expect(await db.select().from(t.poReceipts).where(eq(t.poReceipts.ingredientId, sugar.id))).toEqual([]);
+    });
+  });
+
+  describe('request numbers', () => {
+    const raise = async (a: Actor, number?: string) => svc.createPO(db, a, [{ ingredientId: (await material(db, orgId, SUGAR)).id, packs: 1 }], number);
+
+    it('a request waits for its number until an Admin issues it', async () => {
+      const po = await raise(warehouse);
+      expect(po.pending).toBe(true);
+      await forbidden(raise(warehouse, 'PR-9'));
+      await forbidden(svc.issueRequestNo(db, warehouse, po.id, 'PR-2041'));
+      await expect(svc.forceClosePO(db, warehouse, po.id, null, null)).rejects.toMatchObject({ code: 'conflict' });
+      // A request without a number doesn't use one up.
+      expect(buildModel(await loadData(db, plant(orgId))).nextPoId).toBe('PR-2041');
+      expect(await svc.issueRequestNo(db, admin, po.id, ' pr-2041 ')).toEqual({ id: 'PR-2041' });
+      const d = await loadData(db, plant(orgId));
+      expect(d.pos.find((p) => p.key === po.id)).toMatchObject({ id: 'PR-2041', issuedBy: admin.name, by: warehouse.name });
+      expect(d.pos.find((p) => p.key === po.id)!.pending).toBeUndefined();
+      expect((await movements((await material(db, orgId, SUGAR)).id))[0]).toMatchObject({ reason: 'po_created', ref: 'PR-2041' });
+      await expect(svc.issueRequestNo(db, admin, 'PR-2041', 'PR-7')).rejects.toMatchObject({ code: 'conflict' });
+      expect(buildModel(d).nextPoId).toBe('PR-2042');
+    });
+
+    it('numbers are unique, even after a delete, and any style may be used', async () => {
+      const [a, b] = [await raise(warehouse), await raise(warehouse)];
+      await svc.issueRequestNo(db, admin, a.id, 'PR/2026/117');
+      await expect(svc.issueRequestNo(db, admin, b.id, 'pr/2026/117')).rejects.toMatchObject({ code: 'conflict' });
+      await svc.deletePO(db, admin, 'PR/2026/117');
+      await expect(svc.issueRequestNo(db, admin, b.id, 'PR/2026/117')).rejects.toMatchObject({ code: 'conflict' });
+      await expect(svc.issueRequestNo(db, admin, b.id, 'PR_1')).rejects.toBeInstanceOf(AppError);
+      expect(buildModel(await loadData(db, plant(orgId))).nextPoId).toBe('PR-2041');
+      expect(await raise(admin, 'PR-3000')).toMatchObject({ id: 'PR-3000', pending: false });
+      expect((await raise(admin)).id).toBe('PR-3001');
+      // A request that never got its number can be deleted too.
+      await svc.deletePO(db, admin, b.id);
+    });
+
+    it('only an Admin decides who issues numbers', async () => {
+      await svc.setMemberPerms(db, admin, production.userId, { ...PERMS.Production, issue: true });
+      const priya = await actorFor(db, 'pnair');
+      expect(priya.perms).toMatchObject({ issue: true, viewOrders: true, request: false });
+      const po = await raise(warehouse);
+      expect(await svc.issueRequestNo(db, priya, po.id, 'PR-2041')).toEqual({ id: 'PR-2041' });
+
+      // Team & roles alone isn't enough, by any route.
+      await svc.setMemberPerms(db, admin, warehouse.userId, { ...PERMS.Warehouse, team: true });
+      const marco = await actorFor(db, 'msilva');
+      await forbidden(svc.setMemberPerms(db, marco, production.userId, PERMS.Production));
+      await forbidden(svc.setMemberRole(db, marco, production.userId, 'Warehouse'));
+      await forbidden(svc.createRole(db, marco, { name: 'Issuer', perms: { ...PERMS.Warehouse, issue: true } }));
+      await forbidden(svc.createMember(db, marco, { name: 'X', username: 'xadmin', email: null, roleId: 'Admin', password: '12345678' }));
+      const { id } = await svc.createRole(db, admin, { name: 'Issuer', perms: { ...PERMS.Production, issue: true } });
+      await forbidden(svc.updateRole(db, marco, id, { name: 'Issuer', perms: PERMS.Production }));
+      await forbidden(svc.createMember(db, marco, { name: 'X', username: 'xissuer', email: null, roleId: id, password: '12345678' }));
+      // What doesn't touch it still works.
+      await svc.setMemberPerms(db, marco, production.userId, { ...PERMS.Production, issue: true, stock: true });
+    });
   });
 
   it('deleting an open request takes what is still to arrive off pipeline; its number is never reused', async () => {
     const before = await material(db, orgId, SUGAR);
     await forbidden(svc.deletePO(db, production, 'PO-2040'));
     await forbidden(svc.deletePO(db, warehouse, 'PO-2040')); // only an Admin deletes requests
-    await svc.receivePOLine(db, warehouse, 'PO-2040', (await material(db, orgId, 'Cocoa Powder (N)')).id, 100, null);
+    await svc.receivePOLine(db, warehouse, 'PO-2040', (await material(db, orgId, 'Cocoa Powder (N)')).id, 100, GRN);
     await svc.deletePO(db, admin, 'PO-2040');
     expect(await material(db, orgId, SUGAR)).toMatchObject({ inHand: before.inHand, pipeline: 256 });
     expect((await material(db, orgId, 'Cocoa Powder (N)')).pipeline).toBe(24); // received item isn't taken off twice
     const data = await loadData(db, plant(orgId));
     expect(data.pos.find((p) => p.id === 'PO-2040')).toBeUndefined();
     const po = await svc.generatePO(db, admin, []);
-    await svc.receivePO(db, warehouse, po.id);
+    await svc.receivePO(db, warehouse, po.id, GRN);
     const inHand = (await material(db, orgId, 'Di Sodium Phosphate')).inHand;
     await forbidden(svc.deletePO(db, warehouse, po.id));
     await svc.deletePO(db, admin, po.id);
@@ -824,9 +939,9 @@ describe('stock, orders and production', () => {
     const d = await loadData(db, plant(orgId));
     const lines = d.pos.find((p) => p.id === po.id)!.lines;
     const placed = d.pos.find((p) => p.id === po.id)!.date;
-    await expect(svc.receivePOLine(db, warehouse, po.id, lines[0].ing, 1, null, '2999-01-01')).rejects.toMatchObject({ fieldErrors: { date: expect.any(String) } });
-    await expect(svc.receivePOLine(db, warehouse, po.id, lines[0].ing, 1, null, '2000-01-01')).rejects.toMatchObject({ fieldErrors: { date: expect.any(String) } });
-    await svc.receivePOLine(db, warehouse, po.id, lines[0].ing, lines[0].qty, null, placed);
+    await expect(svc.receivePOLine(db, warehouse, po.id, lines[0].ing, 1, { ...GRN, date: '2999-01-01' })).rejects.toMatchObject({ fieldErrors: { date: expect.any(String) } });
+    await expect(svc.receivePOLine(db, warehouse, po.id, lines[0].ing, 1, { ...GRN, date: '2000-01-01' })).rejects.toMatchObject({ fieldErrors: { date: expect.any(String) } });
+    await svc.receivePOLine(db, warehouse, po.id, lines[0].ing, lines[0].qty, { ...GRN, date: placed });
     const got = (await loadData(db, plant(orgId))).pos.find((p) => p.id === po.id)!.lines[0].received;
     expect(got).toMatchObject({ date: placed, by: warehouse.name });
   });
@@ -864,7 +979,8 @@ describe('custom purchase requests', () => {
       { ingredientId: sugar.id, packs: 3 },
       { ingredientId: cartons.id, packs: 2 },
     ]);
-    expect(po).toEqual({ id: 'PR-2041', lines: 2 });
+    expect(po).toMatchObject({ lines: 2, pending: true });
+    await svc.issueRequestNo(db, admin, po.id, 'PR-2041');
     const [row] = await db.select().from(t.purchaseOrders).where(and(eq(t.purchaseOrders.organizationId, orgId), eq(t.purchaseOrders.code, 'PR-2041')));
     const lines = await db.select().from(t.poLines).where(eq(t.poLines.poId, row.id));
     expect(Object.fromEntries(lines.map((l) => [l.ingredientId, [l.packs, l.qty]]))).toEqual({ [sugar.id]: [3, 75], [cartons.id]: [2, 100] });
@@ -940,10 +1056,10 @@ describe('raw material ordering', () => {
     const po = await svc.createPO(db, warehouse, [{ ingredientId: sugar.id, packs: 2 }]);
     expect((await stockOf(production)).requests).toEqual([
       { id: 'PO-2040', qty: 200 },
-      { id: po.id, qty: 50 },
+      { id: po.id, qty: 50, pending: true },
     ]);
-    await svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 200, null);
-    expect((await stockOf(production)).requests).toEqual([{ id: po.id, qty: 50 }]);
+    await svc.receivePOLine(db, warehouse, 'PO-2040', sugar.id, 200, GRN);
+    expect((await stockOf(production)).requests).toEqual([{ id: po.id, qty: 50, pending: true }]);
   });
 
   it('saves the projection per recipe; only people who may raise requests change it', async () => {

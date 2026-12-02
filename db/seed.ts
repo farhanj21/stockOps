@@ -101,8 +101,14 @@ export async function insertSampleContent(db: Db | Tx, organizationId: string, a
         receivedQty: got ? l.qty : null,
         receivedOn: got ? (po.received ?? null) : null,
         receivedBy: got ? by : null,
+        done: got,
       })),
     );
+    if (got) {
+      await db.insert(t.poReceipts).values(
+        po.lines.map((l) => ({ id: newId('rcp'), poId: id, ingredientId: ingId.get(l.ing)!, qty: l.qty, grnNo: 'GRN-1001', receivedOn: po.received ?? null, receivedBy: by })),
+      );
+    }
   }
   // Past batches: material cost = recipe quantities × sample prices.
   const costOf = new Map(d.ingredients.map((i) => [i.id, n(i.cost)]));

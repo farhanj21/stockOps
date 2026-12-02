@@ -33,6 +33,31 @@ function migrationsBefore(upTo: number) {
 
 afterAll(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
+describe('migration to part deliveries', () => {
+  it('keeps what was received as a first delivery and leaves stock and closed items as they were', async () => {
+    const client = new PGlite();
+    const db = drizzle(client);
+    await migrate(db, { migrationsFolder: migrationsBefore(16) });
+    await client.exec(`
+      insert into organizations (id, name) values ('org1', 'Plant');
+      insert into users (id, organization_id, name, username, password_hash, role, is_owner) values ('u1', 'org1', 'Owner', 'owner1', 'x', 'Admin', true);
+      insert into ingredients (id, organization_id, name, pack, pipeline) values ('a', 'org1', 'A', 25, 0), ('b', 'org1', 'B', 25, 100), ('c', 'org1', 'C', 25, 0);
+      insert into purchase_orders (id, organization_id, code, status, placed_on, created_by) values ('po1', 'org1', 'PO-1', 'Open', '2026-11-10', 'u1');
+      insert into po_lines (po_id, ingredient_id, packs, qty, position, received_qty, received_on, received_by, receive_note) values
+        ('po1', 'a', 4, 100, 0, 60, '2026-11-12', 'u1', 'short'), ('po1', 'b', 4, 100, 1, null, null, null, null), ('po1', 'c', 1, 25, 2, 0, '2026-11-12', 'u1', null);
+    `);
+    await migrate(db, { migrationsFolder: folder });
+    const d = await loadData(db as unknown as Db, { organizationId: 'org1', houseId: null });
+    const [po] = d.pos;
+    expect(po).toMatchObject({ id: 'PO-1', status: 'Open', issuedBy: 'Owner' });
+    expect(po.pending).toBeUndefined();
+    expect(po.lines.map((l) => [l.ing, l.done, l.receipts!.length])).toEqual([['a', true, 1], ['b', false, 0], ['c', true, 0]]);
+    expect(po.lines[0].receipts).toEqual([{ qty: 60, grn: '', date: '2026-11-12', by: 'Owner', note: 'short' }]);
+    expect(d.ingredients.map((i) => i.pipeline)).toEqual([0, 100, 0]);
+    await client.close();
+  });
+});
+
 describe('migration to independent production houses', () => {
   it('the oldest house keeps everything; other houses get their own copies with no stock', async () => {
     const client = new PGlite();

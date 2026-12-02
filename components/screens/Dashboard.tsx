@@ -8,6 +8,8 @@ import { useOpeners } from '@/components/sheets/openers';
 import { ALERT_STYLE } from '@/lib/config';
 import { fmt, fmtDate, money, num, plural, qu } from '@/lib/format';
 import { useCurrentUser, useGo, useShowCost } from '@/lib/hooks';
+import { requestStatus } from '@/components/sheets/PoSheet';
+import { requestLabel } from '@/lib/requests';
 import { useModel } from '@/lib/model';
 import { isBuiltInRole, type Perms } from '@/lib/roles';
 import type { Role } from '@/lib/types';
@@ -89,7 +91,7 @@ export function Dashboard() {
   };
 
   const suggestCost = m.suggestions.reduce((a, x) => a + x.cost, 0);
-  const openLines = m.openPOs.reduce((a, p) => a + p.lines.filter((l) => !l.received).length, 0);
+  const openLines = m.openPOs.reduce((a, p) => a + p.lines.filter((l) => !l.done).length, 0);
   const actions = quickActionsFor(roleId, perms);
   const alertLine = (i: (typeof m.alerts)[number]) =>
     `In-hand ${fmt(num(i.inHand))} + Pipeline ${fmt(num(i.pipeline))} = ${qu(m.total(i), i.unit)} · Par ${qu(num(i.par), i.unit)}`;
@@ -310,13 +312,13 @@ export function Dashboard() {
                 {m.openPOs.map((po) => (
                   <div key={po.id} className="row compact">
                     <span className="row-main" style={{ gap: 1 }}>
-                      <span className="row-title">{po.id}</span>
+                      <span className="row-title">{requestLabel(po)}</span>
                       <span className="row-sub">
                         Requested {fmtDate(po.date)} · {po.by}
                       </span>
                     </span>
                     <span className="pill xs info">
-                      {po.lines.some((l) => l.received) ? `${po.lines.filter((l) => l.received).length} of ${po.lines.length} received` : plural(po.lines.length, 'item')}
+                      {po.pending || po.lines.some((l) => l.received || l.done) ? requestStatus(po).label : plural(po.lines.length, 'item')}
                     </span>
                   </div>
                 ))}
