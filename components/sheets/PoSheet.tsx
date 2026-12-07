@@ -334,7 +334,7 @@ function RequestItem({ code, placed, pending, line: l, i, canReceive }: { code: 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             <button type="button" className="btn btn-outline req-receive" onClick={() => setMode('receive')}>
               <Icon name="check" size={14} stroke={2.5} color="var(--ok)" />
-              {l.received ? `Receive balance · ${qu(lineBalance(l), unit)}` : 'Receive this item'}
+              {l.received ? `Receive next delivery · ${qu(lineBalance(l), unit)} to come` : 'Receive full or partial delivery'}
             </button>
             <button type="button" className="btn btn-outline req-receive" onClick={() => setMode('close')}>
               Force close
@@ -405,13 +405,13 @@ function ReceiveForm({ code, placed, line: l, name, unit, onDone }: { code: stri
           <input className="input" style={{ height: 44 }} placeholder="e.g. 2 bags damaged" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} />
         </label>
       </div>
-      {n > 0 && Math.abs(n - balance) > 1e-9 && (
-        <div className="subtle tnum" style={{ fontSize: 12 }}>
-          {n < balance
+      <div className="subtle tnum" style={{ fontSize: 12 }}>
+        {!(n > 0) || Math.abs(n - balance) <= 1e-9
+          ? `${qu(balance, unit)} still to come. If only part of it arrived, enter that quantity: the rest stays open for the next delivery.`
+          : n < balance
             ? `Partial delivery: ${qu(balance - n, unit)} stays in pipeline and can be received later.`
             : `${qu(n - balance, unit)} more than was still to come. All of it goes into in-hand and the item closes.`}
-        </div>
-      )}
+      </div>
       <div style={{ display: 'flex', gap: 8 }}>
         <button type="submit" className="btn btn-primary" style={{ flex: 1 }} disabled={busy || !ready}>
           {busy ? 'Saving…' : `Receive ${n > 0 ? qu(n, unit) : ''}`}
